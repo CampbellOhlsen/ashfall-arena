@@ -1,4 +1,4 @@
-// One player in the 3D scene: rig, animator, trail, ragdoll, interpolated network state.
+// One player in the 3D scene: rig, animator, weapon trail and interpolated network state.
 import * as THREE from 'three';
 import {
   GAME,
@@ -10,18 +10,6 @@ import {
 } from '../shared/config.js';
 import { CharacterAnimator } from '../character/animator.js';
 import { WeaponTrail } from '../fx/trails.js';
-
-// Deaths and hit reactions now play on the model skeleton (Death_A / Hit_A), so the
-// old capsule ragdoll is not used. Keep the same tiny interface as a no-op.
-const NO_RAGDOLL = {
-  active: false,
-  limp: false,
-  activateHit() {},
-  becomeLimp() {},
-  reset() {},
-  update() {},
-  dispose() {},
-};
 
 export class PlayerView {
   constructor({ id, name, slot, weapon, armor, isLocal, scene, charFactory }) {
@@ -38,7 +26,6 @@ export class PlayerView {
     this.rig = charFactory.build({ armor, weapon, color: PLAYER_COLORS[slot % PLAYER_COLORS.length] });
     scene.add(this.rig.group);
     this.animator = new CharacterAnimator(this.rig, { trail: this.trail });
-    this.ragdoll = NO_RAGDOLL;
 
     // Network/interpolated state.
     this.x = 0;
@@ -54,7 +41,6 @@ export class PlayerView {
     this.stamina = 100;
     this.alive = true;
     this.blocking = false;
-    this.stunned = false;
     this.aim = 0;
     this.dodging = false;
     this.initialized = false;
@@ -66,7 +52,6 @@ export class PlayerView {
     this.flash = 0;
     this.occluded = false;
     this.removed = false;
-    this.lowStaminaT = 0;
   }
 
   /** Initial placement (welcome / respawn). */
@@ -78,7 +63,6 @@ export class PlayerView {
     this.rig.group.position.set(x, this.y, z);
     this.rig.group.rotation.y = rot;
     this.initialized = true;
-    this.ragdoll.reset();
   }
 
   /** Apply authoritative snapshot fields. */
@@ -189,21 +173,18 @@ export class PlayerView {
     this.animator.hitReact(now, now + GAME.hitReactMs);
     this.activeAttackSeq = null;
     this.blocking = false;
-    this.ragdoll.activateHit(dirX, dirZ, strength, 0.85);
   }
 
-  die(dirX, dirZ, strength = 3.6, lift = 2.0) {
+  die() {
     if (this.deadHandled) return;
     this.deadHandled = true;
     this.flash = Math.max(this.flash, 0.9);
     this.animator.die();
-    this.ragdoll.becomeLimp(dirX, dirZ, strength, lift);
     this.alive = false;
     this.activeAttackSeq = null;
   }
 
   revive() {
-    this.ragdoll.reset();
     this.animator.revive();
     this.deadHandled = false;
     this.alive = true;
@@ -230,7 +211,6 @@ export class PlayerView {
   setOccluded(hidden) {
     if (this.occluded === hidden) return;
     this.occluded = hidden;
-    // Hide the animated body only; ragdolls keep simulating and rendering on their own.
     this.rig.group.visible = !hidden;
     if (hidden) this.trail.mesh.visible = false;
   }
@@ -265,8 +245,7 @@ export class PlayerView {
     this.flash = Math.max(0, this.flash - dt * 5.2);
     this.rig.setFlash(this.flash * 0.95);
 
-    // Dead bodies stay where they fell while the ragdoll simulates. An active hit
-    // ragdoll still follows the player as they stagger with the animator pose.
+    // Dead bodies stay where they fell while the death clip plays.
     const canMoveGroup = !this.animator.dead;
     if (canMoveGroup) {
       this.rig.group.position.set(this.x, this.y, this.z);
@@ -284,12 +263,6 @@ export class PlayerView {
         health: this.hp,
         dodging: this.isLocal && ctx ? ctx.dodging : this.dodging,
       }) || 0;
-
-    // Ragdoll handles active-hit recovery and limp simulation.
-    if (this.ragdoll.active || this.ragdoll.limp) {
-      this.ragdoll.update(dt);
-      if (this.occluded && !this.ragdoll.active && !this.ragdoll.limp) this.ragdoll.group.visible = false;
-    }
     return rootMotion;
   }
 
@@ -302,7 +275,6 @@ export class PlayerView {
     this.removed = true;
     this.scene.remove(this.rig.group);
     this.trail.dispose();
-    this.ragdoll.dispose();
     this.rig.dispose();
   }
 }

@@ -1,27 +1,19 @@
 // A tiny shader graph. Nodes compile to GLSL expressions and uniform declarations.
-// It builds two effects in this game: the glowing rune material and the armor damage flash.
+// It builds the glowing rune material used by the dais and the pillar sigils.
 import * as THREE from 'three';
 
-export const constNode = (v) => ({ kind: 'const', v });
 export const varNode = (name) => ({ kind: 'var', name });
 export const uniformNode = (name, value) => ({ kind: 'uniform', name, value });
-export const opNode = (op, a, b) => ({ kind: 'op', op, a, b });
+const opNode = (op, a, b) => ({ kind: 'op', op, a, b });
 export const fnNode = (name, ...args) => ({ kind: 'fn', name, args });
 export const swizzleNode = (a, swizzle) => ({ kind: 'swizzle', a, swizzle });
 
 /** Binary helpers */
 export const add = (a, b) => opNode('+', a, b);
-export const sub = (a, b) => opNode('-', a, b);
 export const mul = (a, b) => opNode('*', a, b);
-export const div = (a, b) => opNode('/', a, b);
 export const mix = (a, b, t) => fnNode('mix', a, b, t);
 export const sinNode = (a) => fnNode('sin', a);
-export const cosNode = (a) => fnNode('cos', a);
-export const powNode = (a, b) => fnNode('pow', a, b);
 export const clampNode = (a, lo, hi) => fnNode('clamp', a, lo, hi);
-export const saturate = (a) => fnNode('saturate', a);
-export const maxNode = (a, b) => fnNode('max', a, b);
-export const absNode = (a) => fnNode('abs', a);
 
 function lit(node) {
   if (node === null || node === undefined) return '0.0';
@@ -169,21 +161,4 @@ export function buildRuneMaterial({
   });
   material.userData.graph = { outColor, outAlpha };
   return material;
-}
-
-/**
- * Build the GLSL snippet injected into standard materials for a damage flash.
- * Uses fresnel and a uniform so the armor itself flashes on hits.
- */
-export function buildDamageFlashGraph({ color = 0xff5a24 } = {}) {
-  const normal = varNode('normal');
-  const view = varNode('vViewPosition');
-  const flash = uniformNode('uFlash', 0);
-  const flashColor = uniformNode('uFlashColor', new THREE.Color(color));
-  const facing = clampNode(fnNode('dot', fnNode('normalize', view), normal), 0.0, 1.0);
-  const fresnel = fnNode('pow', maxNode(0.0, sub(1.0, facing)), 2.0);
-  const rim = add(mul(fresnel, 0.75), 0.35);
-  const node = mul(mul(flashColor, flash), rim);
-  const compiled = compileExpression(node);
-  return { node, expr: compiled.expr, uniforms: compiled.uniforms, declarations: compiled.declarations };
 }
