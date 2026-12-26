@@ -1,0 +1,975 @@
+import './style.css';
+import { Vector3 } from 'three';
+import { Game } from './game/game.js';
+import { NetClient } from './net.js';
+import {
+  WEAPONS,
+  ARMORS,
+  WEAPON_IDS,
+  ARMOR_IDS,
+  PLAYER_COLORS,
+  GAME,
+  zoneLabel,
+  attackDamage,
+} from './shared/config.js';
+
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+function esc(str) {
+  return String(str == null ? '' : str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function normalizeRoom(raw) {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 4);
+}
+
+function colorHex(n) {
+  return '#' + Number(n).toString(16).padStart(6, '0');
+}
+
+function slotColor(slot) {
+  return colorHex(PLAYER_COLORS[slot % PLAYER_COLORS.length]);
+}
+
+function weaponName(id) {
+  return (WEAPONS[id] || WEAPONS.sword).name;
+}
+
+function armorName(id) {
+  return (ARMORS[id] || ARMORS.vanguard).name;
+}
+
+function loadPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem('ashfall.prefs') || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs() {
+  try {
+    localStorage.setItem(
+      'ashfall.prefs',
+      JSON.stringify({ name: getPlayerName(), weapon: selectedWeapon, armor: selectedArmor }),
+    );
+  } catch {
+    /* storage may be blocked in private or embedded contexts */
+  }
+}
+
+function getPlayerName() {
+  const raw = ($('name-input')?.value || '').replace(/[<>]/g, '').trim().slice(0, 16);
+  return raw || 'Wanderer';
+}
+
+// ---------------------------------------------------------------------------
+// UI state
+// ---------------------------------------------------------------------------
+
+const prefs = loadPrefs();
+let selectedWeapon = WEAPON_IDS.includes(prefs.weapon) ? prefs.weapon : 'sword';
+let selectedArmor = ARMOR_IDS.includes(prefs.armor) ? prefs.armor : 'vanguard';
+let roomFromUrl = normalizeRoom(new URLSearchParams(location.search).get('room'));
+let game = null;
+let net = null;
+let joined = false;
+let connecting = false;
+let currentRoom = null;
+let currentSnapshot = null;
+let loadoutLocked = false;
+let helpOpen = false;
+let lastToast = { text: '', t: 0 };
+let hitmarkerTimer = null;
+let vignetteTimer = null;
+
+// ---------------------------------------------------------------------------
+// Weapon icons and loadout cards
+// ---------------------------------------------------------------------------
+
+const ICONS = {
+  sword: '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 3.5l4 1-1 4L10 22l-4-4L19.5 4.5z"/><path d="M5 17l6 6"/><path d="M4 24l4-4"/></svg>',
+  axe: '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 25L19 5"/><path d="M17 5c4-2 8 .2 8.8 4.2-3 .9-6.2 1.2-9 .2z"/><path d="M8.5 16.5l5 3"/></svg>',
+  hammer: '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 25L19 6"/><path d="M16.5 2.8l8.6 4.2-3 6.2-8.8-4.2z"/><path d="M8.5 15l5.2 2.8"/></svg>',
+  spear: '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 25L21 6"/><path d="M16.5 3l8 1-1 8-6.4-2.2z"/><path d="M9.5 18l4.4 3.8"/><path d="M5 22.5l2.2 2.2"/></svg>',
+};
+
+function speedLabel(w) {
+  if (w.windup < 0.24) return 'Fast';
+  if (w.windup < 0.36) return 'Medium';
+  return 'Slow';
+}
+
+function weaponCardHTML(id, compact = false) {
+  const w = WEAPONS[id];
+  return `
+    <button class="weapon-card" type="button" data-weapon="${id}" aria-pressed="false">
+      <span class="w-icon" aria-hidden="true">${ICONS[id] || ''}</span>
+      <span class="w-name">${w.name}</span>
+      <span class="w-stats">DMG ${attackDamage(id)} · RNG ${w.range.toFixed(1)} · ${speedLabel(w)}</span>
+      <span class="w-tag">${w.tagline}</span>
+    </button>`;
+}
+
+function armorChipHTML(id) {
+  const a = ARMORS[id];
+  return `
+    <button class="armor-chip" type="button" data-armor="${id}" aria-pressed="false">
+      <span class="armor-swatch" style="--sw:${colorHex(a.trim)}"></span>
+      <span><span class="armor-name">${a.name}</span><small>Rating ${a.armorRating} · ${a.tagline}</small></span>
+    </button>`;
+}
+
+function buildLoadoutUI() {
+  $('landing-weapons').innerHTML = WEAPON_IDS.map((id) => weaponCardHTML(id, false)).join('');
+  $('lobby-weapons').innerHTML = WEAPON_IDS.map((id) => weaponCardHTML(id, true)).join('');
+  $('landing-armors').innerHTML = ARMOR_IDS.map(armorChipHTML).join('');
+  $('lobby-armors').innerHTML = ARMOR_IDS.map(armorChipHTML).join('');
+  for (const rootId of ['landing-weapons', 'lobby-weapons']) {
+    $(rootId).addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-weapon]');
+      if (!btn || btn.disabled) return;
+      selectWeapon(btn.dataset.weapon);
+    });
+  }
+  for (const rootId of ['landing-armors', 'lobby-armors']) {
+    $(rootId).addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-armor]');
+      if (!btn || btn.disabled) return;
+      selectArmor(btn.dataset.armor);
+    });
+  }
+}
+
+function syncLoadoutUI() {
+  document.querySelectorAll('[data-weapon]').forEach((btn) => {
+    const on = btn.dataset.weapon === selectedWeapon;
+    btn.classList.toggle('selected', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.disabled = loadoutLocked && joined;
+  });
+  document.querySelectorAll('[data-armor]').forEach((btn) => {
+    const on = btn.dataset.armor === selectedArmor;
+    btn.classList.toggle('selected', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.disabled = loadoutLocked && joined;
+  });
+  if ($('lobby-status') && loadoutLocked && joined) {
+    // loadout hints are refreshed by renderLobby on the next HUD tick
+  }
+}
+
+function selectWeapon(id) {
+  if (!WEAPONS[id] || loadoutLocked) return;
+  selectedWeapon = id;
+  savePrefs();
+  syncLoadoutUI();
+  sendLoadout();
+}
+
+function selectArmor(id) {
+  if (!ARMORS[id] || loadoutLocked) return;
+  selectedArmor = id;
+  savePrefs();
+  syncLoadoutUI();
+  sendLoadout();
+}
+
+function sendLoadout() {
+  if (joined && net) net.send({ type: 'setLoadout', weapon: selectedWeapon, armor: selectedArmor });
+}
+
+// ---------------------------------------------------------------------------
+// Landing / connection
+// ---------------------------------------------------------------------------
+
+function setLandingHint(text, tone = '') {
+  const el = $('landing-hint');
+  el.textContent = text || '';
+  el.className = 'hint' + (tone ? ' ' + tone : '');
+}
+
+function setConnecting(flag) {
+  connecting = flag;
+  const createBtn = $('create-btn');
+  const enterBtn = $('enter-btn');
+  createBtn.disabled = flag;
+  enterBtn.disabled = flag;
+  if (flag) {
+    $('landing-hint').textContent = 'Connecting to the court...';
+    $('landing-hint').className = 'hint';
+  }
+  updateEnterButton();
+}
+
+function updateEnterButton() {
+  const btn = $('enter-btn');
+  if (connecting) {
+    btn.textContent = 'Connecting...';
+    return;
+  }
+  const code = normalizeRoom($('room-input').value);
+  btn.textContent = code.length === 4 ? `Join room ${code}` : 'Join with code';
+}
+
+function inviteUrl() {
+  const url = new URL(location.href);
+  url.search = '';
+  if (currentRoom) url.searchParams.set('room', currentRoom);
+  url.hash = '';
+  return url.toString();
+}
+
+async function copyInviteLink() {
+  const code = currentRoom || normalizeRoom($('room-input').value);
+  if (!code) {
+    toast('No room code yet', 'error');
+    return;
+  }
+  const text = new URL(inviteUrl().replace(/room=[^&]*/, 'room=' + code)).toString();
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch {
+      ok = false;
+    }
+  }
+  toast(ok ? `Invite link copied for room ${code}` : `Share this link: ${text}`, ok ? '' : 'error');
+}
+
+function startHello(room, create) {
+  if (connecting) return;
+  setConnecting(true);
+  setLandingHint('');
+  savePrefs();
+  if (net) {
+    const old = net;
+    net = null;
+    joined = false;
+    old.close();
+  }
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const client = new NetClient(`${proto}//${location.host}/ws`);
+  net = client;
+  game.setNet(client);
+
+  client.on('open', () => {
+    if (net !== client) return;
+    client.send({
+      type: 'hello',
+      name: getPlayerName(),
+      weapon: selectedWeapon,
+      armor: selectedArmor,
+      room: room || undefined,
+      create: !!create,
+    });
+  });
+
+  client.on('welcome', (msg) => {
+    if (net !== client) return;
+    onWelcome(msg);
+  });
+
+  client.on('error', (msg) => {
+    if (net !== client) return;
+    if (!joined) {
+      setConnecting(false);
+      setLandingHint(msg.message || 'Could not join that room.', 'error');
+      net = null;
+      game.setNet(null);
+      client.close();
+    } else {
+      game.onError(msg);
+    }
+  });
+
+  client.on('close', () => {
+    if (net !== client) return;
+    net = null;
+    game.setNet(null);
+    if (joined) {
+      joined = false;
+      game.onDisconnect('The room connection closed. The host may have left, or the server restarted.');
+    } else {
+      setConnecting(false);
+    }
+  });
+
+  client.on('snapshot', (msg) => {
+    if (net !== client || !joined) return;
+    const snap = msg.snapshot;
+    if (!snap) return;
+    game.onSnapshot(snap);
+    handleSnapshotUI(snap);
+    refreshUiNow();
+  });
+  client.on('attack', (msg) => game.onAttack(msg));
+  client.on('attackRejected', (msg) => game.onAttackRejected(msg));
+  client.on('dodge', (msg) => game.onDodge(msg));
+  client.on('hit', (msg) => game.onHit(msg));
+  client.on('parry', (msg) => game.onParry(msg));
+  client.on('kill', (msg) => game.onKill(msg));
+  client.on('notice', (msg) => game.onNotice(msg));
+  client.on('roundStart', (msg) => {
+    if (net !== client) return;
+    if (helpOpen) setHelp(false);
+    game.onRoundStart(msg);
+    $('landing').classList.add('hidden');
+    $('lobby').classList.add('hidden');
+    $('endscreen').classList.add('hidden');
+    $('hud').classList.remove('hidden');
+    game.setControlsEnabled(!helpOpen);
+    ui.roundStart?.();
+  });
+  client.on('respawn', (msg) => {
+    game.onRespawn(msg);
+    if (msg.id === game.local.id) {
+      toast('Back in the fight');
+      if (helpOpen) setHelp(false);
+    }
+  });
+
+  client.connect().catch((err) => {
+    if (net !== client) return;
+    net = null;
+    game.setNet(null);
+    setConnecting(false);
+    setLandingHint(err && err.message ? err.message : 'Could not connect to the game server.', 'error');
+  });
+}
+
+function onWelcome(msg) {
+  joined = true;
+  connecting = false;
+  currentRoom = msg.room;
+  selectedWeapon = WEAPON_IDS.includes(msg.you.weapon) ? msg.you.weapon : 'sword';
+  selectedArmor = ARMOR_IDS.includes(msg.you.armor) ? msg.you.armor : 'vanguard';
+  savePrefs();
+  $('room-input').value = currentRoom;
+  try {
+    history.replaceState(null, '', `?room=${currentRoom}`);
+  } catch {
+    /* ignore */
+  }
+  $('landing').classList.add('hidden');
+  $('disconnect').classList.add('hidden');
+  syncLoadoutUI();
+  game.onWelcome(msg);
+  handleSnapshotUI(msg.snapshot, true);
+  refreshUiNow();
+  toast(`Room ${currentRoom} joined`);
+}
+
+function leaveToTitle() {
+  const old = net;
+  net = null;
+  joined = false;
+  currentSnapshot = null;
+  currentRoom = null;
+  loadoutLocked = false;
+  if (old) old.close();
+  if (game) {
+    game.clearSession();
+    game.setNet(null);
+  }
+  try {
+    history.replaceState(null, '', location.pathname);
+  } catch {
+    /* ignore */
+  }
+  $('room-input').value = '';
+  $('disconnect').classList.add('hidden');
+  $('lobby').classList.add('hidden');
+  $('endscreen').classList.add('hidden');
+  $('hud').classList.add('hidden');
+  $('help').classList.add('hidden');
+  helpOpen = false;
+  $('landing').classList.remove('hidden');
+  $('kill-feed').innerHTML = '';
+  $('nameplates').innerHTML = '';
+  npEls.clear();
+  setConnecting(false);
+  updateEnterButton();
+  setLandingHint(roomFromUrl ? `You were invited to room ${roomFromUrl}. Pick a weapon and join.` : '');
+  syncLoadoutUI();
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot-driven overlays
+// ---------------------------------------------------------------------------
+
+function handleSnapshotUI(snap, welcome = false) {
+  if (!snap) return;
+  const prev = currentSnapshot;
+  currentSnapshot = snap;
+  const phase = snap.phase;
+
+  $('landing').classList.add('hidden');
+  $('lobby').classList.toggle('hidden', phase !== 'lobby');
+  $('endscreen').classList.toggle('hidden', phase !== 'ended');
+  $('hud').classList.toggle('hidden', phase !== 'playing');
+  if (phase !== 'playing') game.setControlsEnabled(false);
+  else game.setControlsEnabled(!helpOpen);
+
+  if (phase === 'playing' && (!prev || prev.phase !== 'playing')) {
+    $('kill-feed').innerHTML = '';
+    if (welcome || prev) toast('Fight!');
+  }
+}
+
+function refreshUiNow() {
+  if (!game) return;
+  try {
+    ui.updateHud(game._buildHud());
+  } catch {
+    /* non-fatal */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Lobby UI
+// ---------------------------------------------------------------------------
+
+function renderLobby(state) {
+  $('lobby-code').textContent = state.room || '----';
+  $('lobby-count').textContent = `${state.players.length} / ${GAME.maxPlayers}`;
+  const bySlot = new Map();
+  for (const p of state.players) bySlot.set(p.slot, p);
+  const hostPlayer = state.players.find((p) => p.id === state.hostId);
+  const rows = [];
+  for (let slot = 0; slot < GAME.maxPlayers; slot++) {
+    const p = bySlot.get(slot);
+    if (p) {
+      const isSelf = p.id === state.selfId;
+      rows.push(`
+        <div class="lobby-row ${isSelf ? 'you' : ''}">
+          <span class="slot-dot" style="--dot:${slotColor(slot)}"></span>
+          <span class="lobby-name">${esc(p.name)}${p.host ? '<span class="host-badge">HOST</span>' : ''}${isSelf ? '<span class="you-tag">YOU</span>' : ''}</span>
+          <span class="lobby-gear"><b>${weaponName(p.weapon)}</b> · ${armorName(p.armor)}</span>
+        </div>`);
+    } else {
+      rows.push(`
+        <div class="lobby-row empty">
+          <span class="slot-dot" style="--dot:#39424f"></span>
+          <span class="lobby-name">Open slot</span>
+          <span class="lobby-gear">Share the invite link</span>
+        </div>`);
+    }
+  }
+  $('lobby-players').innerHTML = rows.join('');
+
+  const startBtn = $('start-btn');
+  startBtn.disabled = !state.host;
+  startBtn.textContent = state.host ? (state.players.length <= 1 ? 'Start solo round' : 'Start round') : 'Waiting for host';
+  const statusText = state.host
+    ? state.players.length <= 1
+      ? 'You are the host. Start solo to practise, or send the invite link to friends.'
+      : 'You are the host. Start when everyone has picked a weapon.'
+    : `Waiting for ${hostPlayer ? esc(hostPlayer.name) : 'the host'} to start. You can change gear until the round begins.`;
+  $('lobby-status').innerHTML = loadoutLocked ? 'Gear is locked while you are alive in a round.' : statusText;
+  if (selectedWeapon && selectedArmor) {
+    // Selected states are handled by syncLoadoutUI; this keeps ARIA in step after server updates.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// End screen UI
+// ---------------------------------------------------------------------------
+
+function renderEndScreen(state) {
+  const players = state.players || [];
+  const sorted = [...players].sort((a, b) => b.score - a.score || b.kills - a.kills || a.deaths - b.deaths || a.slot - b.slot);
+  const winner = state.winnerId ? players.find((p) => p.id === state.winnerId) : null;
+  const isDraw = !!state.isDraw || !winner;
+  const title = $('end-title');
+  if (isDraw) {
+    title.textContent = 'Draw';
+    title.className = 'draw';
+  } else if (winner.id === state.selfId) {
+    title.textContent = 'Victory';
+    title.className = '';
+  } else {
+    title.textContent = 'Defeat';
+    title.className = 'defeat';
+  }
+  $('end-eyebrow').textContent = 'ROUND COMPLETE';
+  $('end-sub').textContent = isDraw
+    ? 'No one holds the Ashen Court. Fight again.'
+    : winner.id === state.selfId
+      ? `You claim the Ashen Court with ${winner.score} points.`
+      : `${winner.name} claims the Ashen Court with ${winner.score} points.`;
+  $('score-body').innerHTML = sorted
+    .map((p, i) => {
+      const cls = [p.id === state.selfId ? 'row-self' : '', winner && p.id === winner.id ? 'row-winner' : ''].join(' ').trim();
+      return `
+        <tr class="${cls}">
+          <td>${i + 1}</td>
+          <td><span class="td-dot" style="--dot:${slotColor(p.slot)}"></span>${esc(p.name)}${p.id === state.selfId ? ' <span style="color:#e7b86a;font-size:11px">(you)</span>' : ''}</td>
+          <td class="td-weapon">${weaponName(p.weapon)} · ${armorName(p.armor)}</td>
+          <td>${p.kills}</td>
+          <td>${p.deaths}</td>
+          <td>${p.score}</td>
+        </tr>`;
+    })
+    .join('');
+  const rematch = $('rematch-btn');
+  rematch.disabled = !state.host;
+  rematch.textContent = state.host ? 'Rematch' : 'Waiting for host';
+  $('end-wait').textContent = state.host ? 'A new round starts for everyone in the room.' : 'Only the host can start a rematch.';
+}
+
+// ---------------------------------------------------------------------------
+// HUD
+// ---------------------------------------------------------------------------
+
+function formatTime(seconds) {
+  const s = Math.max(0, Math.ceil(seconds));
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function showHitmarker(text, cls = '', duration = 360) {
+  const el = $('hitmarker');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'hitmarker';
+  // Force a reflow so the pop animation restarts on every hit.
+  void el.offsetWidth;
+  el.className = `hitmarker show ${cls}`.trim();
+  clearTimeout(hitmarkerTimer);
+  hitmarkerTimer = setTimeout(() => el.classList.remove('show'), duration);
+}
+
+function pulseCrosshair() {
+  const ch = $('crosshair');
+  if (!ch) return;
+  ch.classList.add('pulse');
+  setTimeout(() => ch.classList.remove('pulse'), 90);
+}
+
+function flashVignette() {
+  const v = $('damage-vignette');
+  if (!v) return;
+  v.classList.add('show');
+  clearTimeout(vignetteTimer);
+  vignetteTimer = setTimeout(() => v.classList.remove('show'), 110);
+}
+
+function updateHud(state) {
+  if (!state || !state.connected) return;
+  const phase = state.phase;
+
+  // Overlays follow the server phase.
+  $('landing').classList.add('hidden');
+  $('lobby').classList.toggle('hidden', phase !== 'lobby');
+  $('endscreen').classList.toggle('hidden', phase !== 'ended');
+  $('hud').classList.toggle('hidden', phase !== 'playing');
+
+  // Room code appears in both lobby and HUD.
+  if (state.room) {
+    $('hud-code').textContent = state.room;
+    if ($('room-input').value !== state.room && !document.activeElement?.matches?.('#room-input')) {
+      $('room-input').value = state.room;
+    }
+  }
+
+  // Loadout lock follows alive status during a round.
+  const nextLock = phase === 'playing' && state.me.alive;
+  if (nextLock !== loadoutLocked) {
+    loadoutLocked = nextLock;
+    syncLoadoutUI();
+  }
+
+  if (phase === 'lobby') renderLobby(state);
+  if (phase === 'ended') renderEndScreen(state);
+
+  if (phase !== 'playing') {
+    $('damage-vignette').classList.remove('low', 'show');
+    $('respawn').classList.add('hidden');
+    return;
+  }
+
+  const me = state.me;
+  const hp = clamp(me.hp, 0, GAME.maxHealth);
+  const st = clamp(me.stamina, 0, GAME.maxStamina);
+  const hpFill = $('hp-fill');
+  hpFill.style.width = `${hp}%`;
+  hpFill.parentElement.classList.toggle('low', hp <= 30 && me.alive);
+  $('hp-text').textContent = Math.round(hp);
+  $('st-fill').style.width = `${st}%`;
+  $('st-fill').parentElement.classList.toggle('empty', st < 12);
+  $('st-text').textContent = Math.round(st);
+
+  // Damage vignette also warns at low health.
+  const v = $('damage-vignette');
+  v.classList.toggle('low', hp <= 30 && me.alive && hp > 0);
+  if (!me.alive) v.classList.remove('low');
+
+  $('hud-objective').textContent = `First to ${state.scoreLimit} kills · ${state.roundSeconds}s`;
+  const timer = $('hud-timer');
+  timer.textContent = formatTime(state.timeLeft);
+  timer.classList.toggle('danger', state.timeLeft <= 10);
+  const phasePill = $('hud-phase');
+  phasePill.textContent = me.cinematic ? 'CINEMATIC' : state.timeLeft <= 10 ? 'FINAL SECONDS' : 'ROUND';
+
+  $('hud-weapon').textContent = weaponName(me.weapon);
+  $('hud-armor').textContent = armorName(me.armor);
+  $('hud-guard').classList.toggle('hidden', !me.blocking);
+
+  const aimLabel = me.aim >= 0.35 ? 'HEAD' : me.aim <= -0.35 ? 'LEGS' : 'TORSO';
+  const aimEl = $('aim-readout');
+  aimEl.textContent = aimLabel;
+  aimEl.style.color = aimLabel === 'HEAD' ? '#ffd66b' : aimLabel === 'LEGS' ? '#8fe3ff' : '#e7b86a';
+
+  $('cine-badge').classList.toggle('hidden', !me.cinematic);
+
+  // Score strip: highest score first.
+  const ranked = [...state.players].sort((a, b) => b.score - a.score || b.kills - a.kills || a.slot - b.slot);
+  $('hud-scores').innerHTML = ranked
+    .map(
+      (p) => `
+        <span class="score-chip ${p.id === state.selfId ? 'self' : ''} ${p.alive ? '' : 'dead'}">
+          <span class="sc-dot" style="--dot:${slotColor(p.slot)}"></span>
+          <span class="sc-name">${esc(p.name)}</span><b>${p.score}</b>
+        </span>`,
+    )
+    .join('');
+
+  // Respawn countdown.
+  const respawnEl = $('respawn');
+  if (me.waiting) {
+    respawnEl.classList.remove('hidden');
+    $('respawn-count').textContent = Math.max(0, me.respawnIn / 1000).toFixed(1);
+  } else {
+    respawnEl.classList.add('hidden');
+  }
+
+}
+
+// ---------------------------------------------------------------------------
+// Toasts, kill feed, hit/parry feedback, stats
+// ---------------------------------------------------------------------------
+
+function toast(text, tone = '') {
+  if (!text) return;
+  const now = performance.now();
+  if (lastToast.text === text && now - lastToast.t < 450) return;
+  lastToast = { text, t: now };
+  const stack = $('toast-stack');
+  if (!stack) return;
+  while (stack.children.length >= 3) stack.firstElementChild.remove();
+  const el = document.createElement('div');
+  el.className = 'toast' + (tone === 'error' ? ' error' : '');
+  el.textContent = text;
+  stack.appendChild(el);
+  setTimeout(() => el.classList.add('out'), 2800);
+  setTimeout(() => el.remove(), 3250);
+}
+
+function clearKillFeed() {
+  $('kill-feed').innerHTML = '';
+}
+
+function addKillFeed(msg) {
+  const feed = $('kill-feed');
+  if (!feed) return;
+  while (feed.children.length >= 5) feed.firstElementChild.remove();
+  const selfId = game?.local?.id;
+  const involves = selfId && (msg.killerId === selfId || msg.victimId === selfId);
+  const row = document.createElement('div');
+  row.className = 'kill-row' + (involves ? ' involves-self' : '');
+  row.innerHTML = `<b>${esc(msg.killerName)}</b><span class="kk-weapon">${weaponName(msg.weapon)}</span><b>${esc(msg.victimName)}</b>${msg.headshot ? '<span class="kk-head">HEADSHOT</span>' : ''}${msg.heavy ? '<span class="kk-head">HEAVY</span>' : ''}`;
+  feed.appendChild(row);
+  setTimeout(() => row.classList.add('out'), 6200);
+  setTimeout(() => row.remove(), 6750);
+}
+
+function hitFeedback(msg, isAttacker, isTarget) {
+  if (isAttacker) {
+    pulseCrosshair();
+    if (msg.blocked && msg.guardBroken) showHitmarker('GUARD BROKEN', 'break', 520);
+    else if (msg.blocked) showHitmarker('BLOCKED', 'block', 320);
+    else if (msg.killed) showHitmarker(msg.zone === 'head' ? 'HEADSHOT · KILL' : 'KILL', 'kill', 620);
+    else {
+      const label = zoneLabel(msg.zone, msg.part);
+      showHitmarker(`${label} −${msg.damage}`, msg.zone === 'head' ? 'head' : '', 380);
+    }
+  }
+  if (isTarget) {
+    if (!msg.blocked || msg.guardBroken) flashVignette();
+    if (msg.blocked && msg.guardBroken) showHitmarker('GUARD BROKEN', 'break', 560);
+  }
+}
+
+function parryFeedback(evt) {
+  if (evt.parried) showHitmarker('PARRIED', 'parry', 520);
+  else if (evt.parriedSomeone) {
+    showHitmarker('PARRY!', 'parry', 560);
+    pulseCrosshair();
+  }
+}
+
+function updateStats(stats) {
+  const el = $('stats');
+  if (!el) return;
+  if (!stats || !stats.visible) {
+    el.classList.add('hidden');
+    return;
+  }
+  el.classList.remove('hidden');
+  const ms = stats.ms;
+  const msCls = ms <= 17.2 ? 'good' : ms <= 21 ? 'warn' : 'bad';
+  const fpsCls = stats.fps >= 57 ? 'good' : stats.fps >= 45 ? 'warn' : 'bad';
+  const rows = [
+    ['stat-head', 'PERFORMANCE'],
+    ['FPS', stats.fps.toFixed(0), fpsCls],
+    ['Frame time', `${ms.toFixed(1)} ms`, msCls],
+    ['Budget', '16.7 ms @ 60 fps', ''],
+    ['Draw calls', `${stats.calls}`, ''],
+    ['Triangles', `${Math.round(stats.triangles).toLocaleString()}`, ''],
+    ['Pixel ratio', `${Number(stats.pixelRatio).toFixed(2)}`, ''],
+    ['Occluded now', `${stats.occluded}`, ''],
+    ['Player views', `${stats.views}`, ''],
+    ['Physics bodies', `${stats.bodies}`, ''],
+    ['Dropped weapons', `${stats.drops}`, ''],
+  ];
+  el.innerHTML = rows
+    .map(([k, v, cls]) =>
+      k === 'stat-head'
+        ? `<div class="stat-head">${v}</div>`
+        : `<div class="stat-row"><span class="stat-key">${k}</span><span class="stat-val ${cls}">${v}</span></div>`,
+    )
+    .join('');
+}
+
+// ---------------------------------------------------------------------------
+// Round reset / disconnect handling
+// ---------------------------------------------------------------------------
+
+const ui = {
+  updateHud,
+  updateStats,
+  hitFeedback,
+  parryFeedback,
+  killFeed: addKillFeed,
+  toast,
+  roundStart() {
+    clearKillFeed();
+    $('hitmarker').classList.remove('show');
+    $('respawn').classList.add('hidden');
+    $('damage-vignette').classList.remove('show', 'low');
+    $('endscreen').classList.add('hidden');
+    $('lobby').classList.add('hidden');
+    $('landing').classList.add('hidden');
+    $('hud').classList.remove('hidden');
+    $('cine-badge').classList.add('hidden');
+  },
+  disconnected(reason) {
+    $('hud').classList.add('hidden');
+    $('lobby').classList.add('hidden');
+    $('endscreen').classList.add('hidden');
+    $('landing').classList.add('hidden');
+    $('help').classList.add('hidden');
+    helpOpen = false;
+    $('nameplates').innerHTML = '';
+    npEls.clear();
+    $('disconnect-text').textContent = reason || 'The room connection closed.';
+    $('disconnect').classList.remove('hidden');
+    loadoutLocked = false;
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Help overlay
+// ---------------------------------------------------------------------------
+
+function setHelp(open) {
+  helpOpen = !!open;
+  $('help').classList.toggle('hidden', !helpOpen);
+  if (game) {
+    const playing = currentSnapshot?.phase === 'playing';
+    game.setControlsEnabled(playing && !helpOpen);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Nameplates (DOM labels projected from 3D)
+// ---------------------------------------------------------------------------
+
+const npEls = new Map();
+const _proj = new Vector3();
+
+function updateNameplates() {
+  requestAnimationFrame(updateNameplates);
+  if (!game || !game.camera || !game.views) return;
+  const active = joined && currentSnapshot?.phase === 'playing';
+  for (const [id, el] of npEls) {
+    if (!game.views.has(id)) {
+      el.remove();
+      npEls.delete(id);
+    }
+  }
+  if (!active) {
+    for (const el of npEls.values()) el.style.display = 'none';
+    return;
+  }
+  const root = $('nameplates');
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  for (const [id, view] of game.views) {
+    if (view.isLocal) continue;
+    let el = npEls.get(id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'nameplate';
+      el.innerHTML = '<div class="np-name"></div><div class="np-bar"><div class="np-fill"></div></div>';
+      root.appendChild(el);
+      npEls.set(id, el);
+    }
+    if (el.dataset.name !== view.name) {
+      el.dataset.name = view.name;
+      el.querySelector('.np-name').textContent = view.name;
+      el.style.setProperty('--np-color', view.colorCss);
+    }
+    if (view.animator.dead || view.occluded || !view.initialized) {
+      el.style.display = 'none';
+      continue;
+    }
+    _proj.set(view.x, view.y + 2.12, view.z).project(game.camera);
+    if (_proj.z > 1 || _proj.z < -1 || Math.abs(_proj.x) > 1.15 || Math.abs(_proj.y) > 1.15) {
+      el.style.display = 'none';
+      continue;
+    }
+    el.style.display = 'block';
+    el.style.transform = `translate(${(_proj.x * 0.5 + 0.5) * w}px, ${(-_proj.y * 0.5 + 0.5) * h}px) translate(-50%, -100%)`;
+    el.querySelector('.np-fill').style.width = `${clamp(view.hp, 0, 100)}%`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Boot and event wiring
+// ---------------------------------------------------------------------------
+
+async function boot() {
+  if (!WEAPON_IDS.length) return;
+  buildLoadoutUI();
+  $('name-input').value = prefs.name || `Wanderer-${Math.floor(100 + Math.random() * 900)}`;
+  $('room-input').value = roomFromUrl || '';
+  savePrefs();
+  syncLoadoutUI();
+  setConnecting(false);
+  updateEnterButton();
+  if (roomFromUrl) {
+    setLandingHint(`You were invited to room ${roomFromUrl}. Pick a weapon, then join the room.`, 'ok');
+  }
+
+  // Landing events.
+  $('create-btn').addEventListener('click', () => startHello(null, true));
+  $('enter-btn').addEventListener('click', () => {
+    const code = normalizeRoom($('room-input').value);
+    if (code.length !== 4) {
+      setLandingHint('Enter the 4-character room code from your invite link.', 'error');
+      $('room-input').focus();
+      return;
+    }
+    startHello(code, false);
+  });
+  $('room-input').addEventListener('input', () => {
+    $('room-input').value = normalizeRoom($('room-input').value);
+    updateEnterButton();
+  });
+  $('room-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      $('enter-btn').click();
+    }
+  });
+  $('name-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (normalizeRoom($('room-input').value).length === 4) $('enter-btn').click();
+      else $('create-btn').click();
+    }
+  });
+  $('name-input').addEventListener('change', savePrefs);
+
+  // Lobby and score screen actions.
+  $('copy-link-lobby').addEventListener('click', copyInviteLink);
+  $('leave-btn').addEventListener('click', leaveToTitle);
+  $('start-btn').addEventListener('click', () => {
+    if (net && joined) net.send({ type: 'start' });
+  });
+  $('rematch-btn').addEventListener('click', () => {
+    if (net && joined) net.send({ type: 'start' });
+  });
+  $('help-close').addEventListener('click', () => setHelp(false));
+  $('help').addEventListener('click', (e) => {
+    if (e.target === $('help')) setHelp(false);
+  });
+  $('reconnect-btn').addEventListener('click', leaveToTitle);
+
+  window.addEventListener('keydown', (e) => {
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+    if (e.code === 'KeyH' && !e.repeat) {
+      if ($('loading').classList.contains('hidden') && !joined) {
+        setHelp(!helpOpen);
+      } else if (joined) {
+        setHelp(!helpOpen);
+      }
+    } else if (e.code === 'Escape' && helpOpen) {
+      setHelp(false);
+    }
+  });
+
+  // Initialize the 3D game.
+  const canvas = $('game-canvas');
+  game = new Game(canvas, ui);
+  window.__ashfall = {
+    get game() {
+      return game;
+    },
+    get snapshot() {
+      return currentSnapshot;
+    },
+    get net() {
+      return net;
+    },
+  };
+  try {
+    $('loading-text').textContent = 'Carving runes and forging steel...';
+    await game.init();
+  } catch (err) {
+    console.error('init failed', err);
+    window.__ashfallError = { message: err?.message || String(err), stack: err?.stack || '' };
+    $('loading-text').textContent =
+      'Could not start the 3D renderer. WebGL 2 is required. Try a desktop browser with hardware acceleration enabled.';
+    return;
+  }
+
+  $('loading').classList.add('hidden');
+  // If someone opened a room link, show the invite immediately; otherwise the landing page.
+  $('landing').classList.remove('hidden');
+  requestAnimationFrame(updateNameplates);
+}
+
+boot();
