@@ -82,6 +82,11 @@ export class Game {
     this.pointerLocked = false;
     this.lockFailed = false;
     this.lockEverWorked = false;
+    this.controlsAllowed = false;
+    this.paused = false;
+    this._autoLockTried = false;
+    this._ignoreUnlock = false;
+    this.touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     this.pointer = { x: 0, y: 0, seen: false, lastMoveAt: -1e9 };
     this.crosshairEl = null;
     this._crosshairKey = '';
@@ -92,11 +97,6 @@ export class Game {
     this.time = 0;
     this.lastFrame = 0;
     this.frameTimes = [];
-    this.adaptiveWindow = [];
-    this.adaptiveTime = 0;
-    this.adaptiveEnabledAt = 0;
-    this.adaptiveHoldUntil = 0;
-    this.pendingPixelRatio = null;
     this.qualityInfo = null;
     this.tier = 'high';
     this.minPixelRatio = 0.5;
@@ -161,6 +161,9 @@ export class Game {
     this.post = createPostFX(renderer, scene, camera, { tier: this.tier });
     this.weaponMats = buildWeaponMaterials(this.lib, this.arena.csm);
     this.charFactory = createCharacterFactory({ lib: this.lib, csm: this.arena.csm, weaponMats: this.weaponMats });
+    // Load the rigged fighter models before any player enters the scene. If a model
+    // fails, the factory falls back to a simple stand-in fighter.
+    await this.charFactory.preload();
     this.decals = new DecalSystem(scene, this.lib.decals);
     this.particles = new ParticleFX(scene);
     this.physics = new PhysicsWorld({
@@ -179,8 +182,6 @@ export class Game {
     this.lastFrame = performance.now();
     this.lastHudAt = 0;
     this.lastStatsAt = 0;
-    // Give shader compilation a moment to settle before adaptive resolution reacts.
-    this.adaptiveEnabledAt = performance.now() + 2500;
     renderer.setAnimationLoop((t) => this._loop(t));
   }
 
@@ -249,13 +250,13 @@ export class Game {
 
     this._on(canvas, 'contextmenu', (e) => e.preventDefault());
 
-    // Every click still attacks. The same press also asks the browser to capture
-    // the mouse; if capture is blocked (embedded preview frames), cursor steering
+    // Every click still attacks. The same press captures the mouse when it is not
+    // captured yet; if capture is blocked (embedded preview frames), cursor steering
     // takes over so mouse look never competes with attacking.
     this._on(canvas, 'pointerdown', (e) => {
       if (!this.controlsEnabled) return;
       if (e.button !== 0 && e.button !== 2) return;
-      if (!this.pointerLocked && !this.lockFailed) this._requestPointerLock();
+      if (!this.pointerLocked) this._requestPointerLock();
       if (e.button === 0) this._primaryAttack();
       else this._startBlock();
     });
@@ -284,18 +285,85 @@ export class Game {
     }, { passive: false });
 
     this._on(document, 'pointerlockchange', () => {
-      this.pointerLocked = document.pointerLockElement === canvas;
-      if (this.pointerLocked) {
+      const locked = document.pointerLockElement === canvas;
+      const wasLocked = this.pointerLocked;
+      this.pointerLocked = locked;
+      this.ui.setMouseLock?.(locked && !this.touch);
+      if (locked) {
         this.lockEverWorked = true;
         this.lockFailed = false;
+        this._ignoreUnlock = false;
+        this._resumeFromPause();
       } else {
         this._stopLocalBlock(true);
+        const ignored = this._ignoreUnlock;
+        this._ignoreUnlock = false;
+        // Esc released the mouse while a round is live: pause and show "Click to resume".
+        if (wasLocked && !ignored && !this.touch && this.controlsAllowed && this.phase === 'playing') {
+          this._enterPause();
+        }
       }
     });
 
     this._on(document, 'pointerlockerror', () => {
-      if (!this.pointerLocked) this.lockFailed = true;
+      if (!this.pointerLocked) {
+        this.lockFailed = true;
+        // Capture is not available (for example in an embedded preview frame):
+        // resume right away and let cursor steering turn the view.
+        this._resumeFromPause();
+      }
     });
+  }
+
+  _enterPause() {
+    if (this.paused || this.touch) return;
+    this.paused = true;
+    this.controlsEnabled = false;
+    this.keys.clear();
+    this._stopLocalBlock(true);
+    this.pointer.seen = false;
+    this.ui.setPaused?.(true);
+  }
+
+  _resumeFromPause() {
+    if (!this.paused) {
+      this.controlsEnabled = this.controlsAllowed;
+      return;
+    }
+    this.paused = false;
+    this.controlsEnabled = this.controlsAllowed;
+    this.ui.setPaused?.(false);
+    this.pointer.seen = false;
+    this.pointer.lastMoveAt = -1e9;
+  }
+
+  /** Called when the pause overlay is clicked: capture the mouse again (or resume without it). */
+  resume() {
+    if (!this.paused) {
+      if (this.controlsEnabled && !this.pointerLocked) this._requestPointerLock();
+      return;
+    }
+    if (this.touch) {
+      this._resumeFromPause();
+      return;
+    }
+    this._requestPointerLock();
+    // If capture does not start (blocked or unsupported), resume anyway; cursor
+    // steering then turns the view so mouse look never stops working.
+    clearTimeout(this._resumeTimer);
+    this._resumeTimer = setTimeout(() => {
+      if (this.paused) this._resumeFromPause();
+    }, 400);
+  }
+
+  _exitPointerLock() {
+    if (!this.pointerLocked && document.pointerLockElement !== this.canvas) return;
+    this._ignoreUnlock = true;
+    try {
+      document.exitPointerLock?.();
+    } catch {
+      this._ignoreUnlock = false;
+    }
   }
 
   _lookBy(dx, dy) {
@@ -305,6 +373,7 @@ export class Game {
   }
 
   _requestPointerLock() {
+    if (this.touch) return;
     if (typeof this.canvas.requestPointerLock !== 'function') {
       this.lockFailed = true;
       return;
@@ -313,7 +382,10 @@ export class Game {
       const p = this.canvas.requestPointerLock();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {
-          if (!this.pointerLocked) this.lockFailed = true;
+          if (!this.pointerLocked) {
+            this.lockFailed = true;
+            this._resumeFromPause();
+          }
         });
       }
     } catch {
@@ -327,7 +399,7 @@ export class Game {
   // captured mouse; the next click on the arena captures it again.
   _updateMouseSteer(dt, nowPerf) {
     const st = this.local;
-    if (!this.controlsEnabled || this.pointerLocked || this.phase !== 'playing' || this.manualCinematic) return;
+    if (!this.controlsEnabled || this.pointerLocked || this.paused || this.phase !== 'playing' || this.manualCinematic) return;
     if (this.lockEverWorked && !this.lockFailed) return;
     if (!this.pointer.seen) return;
     const idle = nowPerf - this.pointer.lastMoveAt;
@@ -350,17 +422,32 @@ export class Game {
   }
 
   setControlsEnabled(enabled) {
-    this.controlsEnabled = !!enabled;
+    const wasAllowed = this.controlsAllowed;
+    this.controlsAllowed = !!enabled;
     if (!enabled) {
       this.keys.clear();
       this._stopLocalBlock(true);
-      if (this.pointerLocked && document.exitPointerLock) document.exitPointerLock();
+      if (this.paused) {
+        this.paused = false;
+        this.ui.setPaused?.(false);
+      }
+      this.controlsEnabled = false;
+      this._autoLockTried = false;
+      this._exitPointerLock();
     } else {
       // Ignore the old cursor position until the mouse moves during play.
       this.pointer.seen = false;
       this.pointer.lastMoveAt = -1e9;
+      this.controlsEnabled = this.paused ? false : true;
+      // Entering the arena: capture the mouse for mouse look. Try once per round (or
+      // after the help screen closes); later clicks capture it too.
+      if (this.phase === 'playing' && !this.paused && !this.touch && !this.pointerLocked && !this._autoLockTried) {
+        this._autoLockTried = true;
+        this._requestPointerLock();
+      }
+      void wasAllowed;
     }
-    this.canvas.style.cursor = enabled ? 'crosshair' : 'default';
+    this.canvas.style.cursor = this.controlsEnabled && !this.pointerLocked ? 'crosshair' : 'default';
   }
 
   // -----------------------------------------------------------------------
@@ -934,7 +1021,6 @@ export class Game {
     st.x = safe.x;
     st.z = safe.z;
     st.rot = st.camYaw;
-    st.aim = clamp(0.6 - st.camPitch * 1.9, -1, 1);
   }
 
   _sendState(force = false) {
@@ -1000,18 +1086,46 @@ export class Game {
     return { x, y: Math.max(y, groundHeight(x, z) + 0.35), z };
   }
 
-  // Pin the reticle to the point the camera looks at (the centre of its lens).
+  // The reticle sits on the camera's centre aim point: a fixed 50% / 50% of the screen.
+  // The camera looks along the character's forward direction, and the attack aim is
+  // computed from that same centre ray, so reticle, facing and hit height always agree.
   _updateCrosshair() {
+    if (this._crosshairKey === 'center') return;
     const el = this.crosshairEl || (this.crosshairEl = document.getElementById('crosshair'));
     if (!el) return;
-    this._tmpV.set(0, 0, -8).applyMatrix4(this.camera.matrixWorld).project(this.camera);
-    const x = ((this._tmpV.x + 1) * 50).toFixed(2);
-    const y = ((1 - this._tmpV.y) * 50).toFixed(2);
-    const key = `${x},${y}`;
-    if (key === this._crosshairKey) return;
-    this._crosshairKey = key;
-    el.style.left = `${x}%`;
-    el.style.top = `${y}%`;
+    this._crosshairKey = 'center';
+    el.style.left = '50%';
+    el.style.top = '50%';
+  }
+
+  /**
+   * Attack height (aim) taken from the screen-centre aim ray: where the camera's centre
+   * ray crosses the weapon-reach plane in front of the fighter. The same value drives
+   * the HUD readout and the command sent to the server, where it sets the swing height
+   * used by the hit test (tipAt in shared/config.js).
+   */
+  _updateAimFromCamera(view) {
+    const st = this.local;
+    const fallback = () => clamp(0.6 - st.camPitch * 1.9, -1, 1);
+    if (!view || !this.camera) {
+      st.aim = fallback();
+      return;
+    }
+    const w = WEAPONS[view.weapon] || WEAPONS.sword;
+    const gy = groundHeight(view.x, view.z);
+    const f = forwardOf(st.rot);
+    const cam = this.camera;
+    cam.getWorldDirection(this._tmpV2);
+    const denom = this._tmpV2.x * f.x + this._tmpV2.z * f.z;
+    if (denom <= 0.05) {
+      st.aim = fallback();
+      return;
+    }
+    const planeX = view.x + f.x * w.range;
+    const planeZ = view.z + f.z * w.range;
+    const t = ((planeX - cam.position.x) * f.x + (planeZ - cam.position.z) * f.z) / denom;
+    const tipY = cam.position.y + this._tmpV2.y * t;
+    st.aim = clamp((tipY - gy - 1.2) / 0.62, -1, 1);
   }
 
   _updateCamera(dt, nowPerf) {
@@ -1213,33 +1327,9 @@ export class Game {
     this.stats.bodies = this.physics.world.bodies.length;
     this.stats.drops = this.physics.drops.length;
 
-    // Adaptive resolution: evaluate an ~0.8 s window and move quickly when slow.
-    // Long frames (tab was hidden, breakpoint) reset the window instead of counting.
-    if (nowPerf >= this.adaptiveEnabledAt && rawDt < 0.5) {
-      this.adaptiveWindow.push(ms);
-      this.adaptiveTime += rawDt;
-      if (this.adaptiveWindow.length > 240) this.adaptiveWindow.shift();
-    } else if (rawDt >= 0.5) {
-      this.adaptiveWindow.length = 0;
-      this.adaptiveTime = 0;
-    }
-    if (this.adaptiveTime >= 0.8 && this.adaptiveWindow.length >= 4 && this.pendingPixelRatio === null) {
-      const a = this.adaptiveWindow.reduce((x, y) => x + y, 0) / this.adaptiveWindow.length;
-      this.adaptiveWindow.length = 0;
-      this.adaptiveTime = 0;
-      let next = this.pixelRatio;
-      if (a > 23 && this.pixelRatio > this.minPixelRatio + 0.005) {
-        const step = a > 42 ? 0.14 : a > 32 ? 0.1 : 0.06;
-        next = Math.max(this.minPixelRatio, +(this.pixelRatio - step).toFixed(2));
-        // Hold the lower resolution for a while so it cannot bounce up and down.
-        this.adaptiveHoldUntil = nowPerf + 6000;
-      } else if (a < 14.5 && a > 5 && nowPerf >= this.adaptiveHoldUntil && this.pixelRatio < this.maxPixelRatio - 0.005) {
-        next = Math.min(this.maxPixelRatio, +(this.pixelRatio + 0.03).toFixed(2));
-      }
-      if (next !== this.pixelRatio) {
-        this.pendingPixelRatio = next;
-      }
-    }
+    // The render resolution is fixed for the whole session. Resizing the canvas or
+    // a render target while a round is live clears the drawing buffer and makes
+    // the frame flash black, so the size only follows real window resizes.
 
     if (nowPerf - this.lastStatsAt > 250) {
       this.lastStatsAt = nowPerf;
@@ -1252,13 +1342,6 @@ export class Game {
   // -----------------------------------------------------------------------
 
   _loop(nowPerf) {
-    // Apply adaptive resolution before this frame is drawn. Resizing after a frame
-    // was drawn clears the canvas and shows one black frame.
-    if (this.pendingPixelRatio !== null) {
-      this.pixelRatio = this.pendingPixelRatio;
-      this.pendingPixelRatio = null;
-      this.resize();
-    }
     const dtRaw = (nowPerf - this.lastFrame) / 1000;
     this.lastFrame = nowPerf;
     const dt = Math.min(Math.max(dtRaw, 0.0005), 0.05);
@@ -1330,6 +1413,10 @@ export class Game {
 
     // Camera (server clock not needed here).
     const camInfo = this._updateCamera(dt, nowPerf);
+    if (this.phase === 'playing' && !camInfo.cinematic && st.id) {
+      // Keep the swing height locked to the crosshair while fighting.
+      this._updateAimFromCamera(this.views.get(st.id));
+    }
     this._occlusionCull();
 
     // Post-processing toggles.
