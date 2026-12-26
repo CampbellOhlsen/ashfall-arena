@@ -9,3 +9,6 @@ shots/
 
 # fighter models are downloaded by scripts/fetch-models.mjs (see CREDITS.md)
 /public/models/*.glb
+
+# music and sound effects are downloaded by scripts/fetch-audio.mjs (see CREDITS.md)
+/public/audio/

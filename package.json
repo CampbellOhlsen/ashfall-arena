@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "node server.js",
-    "prebuild": "node scripts/fetch-models.mjs",
+    "prebuild": "node scripts/fetch-models.mjs && node scripts/fetch-audio.mjs",
     "build": "vite build",
     "start": "NODE_ENV=production node server.js",
     "preview": "NODE_ENV=production node server.js"

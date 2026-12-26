@@ -1,0 +1,68 @@
+/* Sound toggle: always on screen, on top of menus and the HUD. Imported by audio.js. */
+.mute-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  color: #e9d7b3;
+  background: rgba(8, 12, 19, 0.72);
+  border: 1px solid rgba(215, 190, 145, 0.28);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.1s;
+}
+
+.mute-btn:hover {
+  background: rgba(18, 26, 38, 0.86);
+  border-color: rgba(231, 184, 106, 0.6);
+  color: #fff3df;
+}
+
+.mute-btn:active {
+  transform: scale(0.94);
+}
+
+.mute-btn:focus-visible {
+  outline: 2px solid #e7b86a;
+  outline-offset: 2px;
+}
+
+.mute-btn.muted {
+  color: #8d98a9;
+  border-color: rgba(160, 175, 195, 0.24);
+}
+
+.mute-btn svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mute-btn .icon-off {
+  display: none;
+}
+
+.mute-btn.muted .icon-on {
+  display: none;
+}
+
+.mute-btn.muted .icon-off {
+  display: block;
+}
+
+/* Keep the top-right score strip clear of the sound toggle. */
+.hud-right {
+  margin-right: 44px;
+}

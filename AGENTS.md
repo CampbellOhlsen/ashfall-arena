@@ -24,6 +24,7 @@ This project builds small browser games that Campbell plays with friends. Most a
 - Use original art, names and moves. Do not copy Pokemon, Nintendo or other game sprites, fonts or data.
 - Never use the owner's real name (Campbell, Ohlsen) in game text, placeholders, examples or tests. Use neutral made-up names.
 - Follow any style the game already has. Do not switch art style unless asked.
+- Use real free licensed music and sound effects from online sources (CC0 or CC-BY) and record them in CREDITS.md. No silent games.
 - Use the account skills when the request matches: web-game-playtest, threejs-debug-profiler, design-game, frontend-design, game-visuals, create-game-assets, game-deploy, game-feel, audio-design, performance-optimization, campbell-game-taste.
 
 ## Sharing and hosting
