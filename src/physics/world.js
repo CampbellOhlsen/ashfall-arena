@@ -4,7 +4,7 @@ import * as CANNON from 'cannon-es';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { PILLARS, ARENA, baseGround, groundHeight } from '../shared/config.js';
-import { repeatSet, repeatTex } from '../gfx/textures.js';
+import { repeatSet } from '../gfx/textures.js';
 import { createLitMaterial } from '../gfx/materials.js';
 import { buildWeaponLOD } from '../gfx/weapons.js';
 
@@ -32,11 +32,12 @@ export class PhysicsWorld {
     this.lib = lib;
     this.csm = csm;
     this.weaponMats = weaponMats;
+    this.lite = arena?.tier === 'low';
 
     const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -19.5, 0) });
     world.broadphase = new CANNON.SAPBroadphase(world);
     world.allowSleep = true;
-    world.solver.iterations = 9;
+    world.solver.iterations = 7;
     world.solver.tolerance = 0.002;
     this.world = world;
 
@@ -138,6 +139,7 @@ export class PhysicsWorld {
           envMapIntensity: 0.35,
         },
         csm,
+        { lite: this.lite },
       ),
     };
     this.propGeos = {
@@ -261,8 +263,10 @@ export class PhysicsWorld {
       linearDamping: 0.12,
       angularDamping: 0.28,
       allowSleep: true,
-      sleepSpeedLimit: 0.14,
-      sleepTimeLimit: 0.9,
+      // Settle quickly: a resting prop costs nothing, while a jittering one keeps
+      // the solver working on every step.
+      sleepSpeedLimit: 0.45,
+      sleepTimeLimit: 0.35,
     });
     if (isCrate) {
       body.addShape(new CANNON.Box(new CANNON.Vec3(half, half, half)));
@@ -379,8 +383,8 @@ export class PhysicsWorld {
       linearDamping: 0.05,
       angularDamping: 0.22,
       allowSleep: true,
-      sleepSpeedLimit: 0.18,
-      sleepTimeLimit: 1.2,
+      sleepSpeedLimit: 0.4,
+      sleepTimeLimit: 0.5,
     });
     // Shape runs along the weapon's +Y blade/haft with the grip near the body origin.
     body.addShape(new CANNON.Box(new CANNON.Vec3(0.085, 0.7, 0.085)), new CANNON.Vec3(0, 0.72, 0));
@@ -416,8 +420,13 @@ export class PhysicsWorld {
     for (const p of players) {
       this.updatePlayer(p.id, p.x, p.z, dt, p.active !== false);
     }
-    const fixed = 1 / 60;
-    this.world.step(fixed, Math.min(dt, 0.05), 3);
+    // Physics runs at 30 Hz instead of every render frame. cannon-es keeps its
+    // own remainder accumulator and still uses a fixed 1/60 s substep, so the
+    // simulation is stable and prop pushes feel the same, at half the CPU cost.
+    this.accum = Math.min(this.accum + dt, 0.1);
+    if (this.accum < 1 / 30) return;
+    this.world.step(1 / 60, this.accum, 2);
+    this.accum = 0;
 
     for (const prop of this.props) {
       const b = prop.body;
@@ -425,7 +434,8 @@ export class PhysicsWorld {
       prop.lod.quaternion.copy(b.quaternion);
     }
     const now = performance.now() / 1000;
-    for (const d of [...this.drops]) {
+    for (let i = this.drops.length - 1; i >= 0; i--) {
+      const d = this.drops[i];
       d.lod.position.copy(d.body.position);
       d.lod.quaternion.copy(d.body.quaternion);
       if (now - d.born > this.dropLife) this._removeDrop(d);

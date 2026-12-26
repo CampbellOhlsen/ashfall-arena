@@ -116,7 +116,7 @@ function fitFor(name) {
   return { scale, y: -box.min.y * scale };
 }
 
-function prepMaterials(model, csm, tintColor) {
+function prepMaterials(model, csm, lite) {
   const mats = [];
   const seen = new Map();
   model.traverse((o) => {
@@ -127,15 +127,19 @@ function prepMaterials(model, csm, tintColor) {
     const src = o.material;
     let mat = seen.get(src);
     if (!mat) {
-      mat = src.clone();
-      mat.side = THREE.FrontSide;
-      if (mat.map) {
-        mat.map.anisotropy = 4;
-        mat.map.needsUpdate = true;
+      const map = src.map || null;
+      if (map) map.anisotropy = Math.min(4, map.anisotropy || 1);
+      if (lite) {
+        // Low tier: Lambert keeps the model texture; no PBR or environment lookup.
+        mat = new THREE.MeshLambertMaterial({ map, color: src.color.clone() });
+      } else {
+        mat = src.clone();
+        mat.side = THREE.FrontSide;
+        if (map) mat.map.needsUpdate = true;
+        mat.metalness = 0.15;
+        mat.roughness = 0.72;
+        mat.envMapIntensity = 0.55;
       }
-      mat.metalness = 0.15;
-      mat.roughness = 0.72;
-      mat.envMapIntensity = 0.55;
       if (csm) csm.setupMaterial(mat);
       mat.userData.baseEmissive = mat.emissive.clone();
       seen.set(src, mat);
@@ -146,13 +150,17 @@ function prepMaterials(model, csm, tintColor) {
   return mats;
 }
 
-function buildFallback({ armor, weapon, weaponMats, color }) {
+function fallbackMaterial(params, lite) {
+  return lite ? new THREE.MeshLambertMaterial(params) : new THREE.MeshStandardMaterial(params);
+}
+
+function buildFallback({ armor, weapon, weaponMats, color, lite }) {
   const group = new THREE.Group();
   group.name = 'character-fallback';
   const base = new THREE.Color(FALLBACK_COLORS[armor] || 0x777777);
-  const mat = new THREE.MeshStandardMaterial({ color: base, roughness: 0.8, metalness: armor === 'ironclad' ? 0.5 : 0.1 });
-  const trim = new THREE.MeshStandardMaterial({ color: new THREE.Color(color || 0x2f7fa8), roughness: 0.8 });
-  const skin = new THREE.MeshStandardMaterial({ color: 0xb98d70, roughness: 0.8 });
+  const mat = fallbackMaterial({ color: base, roughness: 0.8, metalness: armor === 'ironclad' ? 0.5 : 0.1 }, lite);
+  const trim = fallbackMaterial({ color: new THREE.Color(color || 0x2f7fa8), roughness: 0.8 }, lite);
+  const skin = fallbackMaterial({ color: 0xb98d70, roughness: 0.8 }, lite);
   const add = (geo, m, x, y, z) => {
     const mesh = new THREE.Mesh(geo, m);
     mesh.position.set(x, y, z);
@@ -194,19 +202,19 @@ function buildFallback({ armor, weapon, weaponMats, color }) {
  * Build one fighter rig. `armor`, `weapon` and `color` follow shared/config.js.
  * Returns an object consumed by CharacterAnimator and PlayerView.
  */
-export function buildFighter({ armor, weapon, color, csm, weaponMats, fallbackOnly = false }) {
+export function buildFighter({ armor, weapon, color, csm, weaponMats, lite = false, fallbackOnly = false }) {
   const modelName = ARMOR_MODEL[armor] || ARMOR_MODEL.vanguard;
   const template = fallbackOnly ? null : templateCache.get(modelName);
   const weaponGroup = buildWeaponMesh(weapon, weaponMats);
 
   if (!template) {
-    const fb = buildFallback({ armor, weapon, weaponMats, color });
+    const fb = buildFallback({ armor, weapon, weaponMats, color, lite });
     return makeRig({ ...fb, armor, weapon, clips: null, mixer: null });
   }
 
   const model = cloneSkinned(template.scene);
   const tint = new THREE.Color(color || 0x888888).lerp(new THREE.Color(0xffffff), 0.25);
-  const mats = prepMaterials(model, csm, tint);
+  const mats = prepMaterials(model, csm, lite);
 
   // Hide the weapons/props that ship inside the GLB. Note: GLTFLoader strips dots from
   // node names (hand.r -> handr), so lookups accept both spellings.
@@ -219,11 +227,9 @@ export function buildFighter({ armor, weapon, color, csm, weaponMats, fallbackOn
   const find = (name) => nodes[name] || nodes[name.replace(/\./g, '')] || null;
 
   // The KayKit fighters face +Z natively, which matches the game's character forward.
-  const FACE_FIX = 0;
   const fit = fitFor(modelName);
   const holder = new THREE.Group();
   holder.name = 'character-model';
-  holder.rotation.y = FACE_FIX;
   holder.scale.setScalar(fit.scale);
   holder.position.y = fit.y;
   holder.add(model);
@@ -279,13 +285,15 @@ export function buildFighter({ armor, weapon, color, csm, weaponMats, fallbackOn
   // Player colour armband on the left upper arm, so fighters in the same armor set
   // are still easy to tell apart (the model textures keep their own palette).
   if (boneMap.upperArmL) {
-    const bandMat = new THREE.MeshStandardMaterial({
+    const bandMat = new THREE.MeshLambertMaterial({
       color: tint,
-      roughness: 0.65,
-      metalness: 0.05,
-      emissive: tint.clone().multiplyScalar(0.22),
+      emissive: tint.clone().multiplyScalar(lite ? 0.3 : 0.22),
       emissiveIntensity: 1,
     });
+    if (!lite) {
+      bandMat.roughness = 0.65;
+      bandMat.metalness = 0.05;
+    }
     bandMat.userData.baseEmissive = bandMat.emissive.clone();
     if (csm) csm.setupMaterial(bandMat);
     const band = new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.022, 8, 18), bandMat);
