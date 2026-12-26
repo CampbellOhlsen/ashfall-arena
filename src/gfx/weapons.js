@@ -2,17 +2,13 @@
 import * as THREE from 'three';
 import { WEAPONS, attackTiming } from '../shared/config.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { repeatSet, repeatTex } from './textures.js';
+import { repeatSet } from './textures.js';
 import { createLitMaterial } from './materials.js';
 
 export const GRIP_RADIUS = 0.42;
-export const WEAPON_TELEGRAPH = { sword: 0.0, axe: 0.0, hammer: 0.0, spear: 0.0 };
 
-export function weaponReach(id) {
-  return WEAPONS[id].range;
-}
-
-export function buildWeaponMaterials(lib, csm) {
+export function buildWeaponMaterials(lib, csm, lite = false) {
+  const opts = { lite };
   const mSteel = repeatSet(lib.metal, 1.5, 2.5);
   const mDark = repeatSet(lib.metal, 2, 2);
   const mWood = repeatSet(lib.wood, 0.8, 2.2);
@@ -21,26 +17,32 @@ export function buildWeaponMaterials(lib, csm) {
   const steel = createLitMaterial(
     { map: mSteel.map, normalMap: mSteel.normalMap, roughnessMap: mSteel.roughnessMap, color: 0xd4d9e2, metalness: 0.95, roughness: 0.95, envMapIntensity: 1.2 },
     csm,
+    opts,
   );
   const darkSteel = createLitMaterial(
     { map: mDark.map, normalMap: mDark.normalMap, roughnessMap: mDark.roughnessMap, color: 0x59606c, metalness: 0.92, roughness: 1.0, envMapIntensity: 1.0 },
     csm,
+    opts,
   );
   const gold = createLitMaterial(
     { map: mDark.map, normalMap: mDark.normalMap, roughnessMap: mDark.roughnessMap, color: 0xe0ac4a, metalness: 0.95, roughness: 0.8, envMapIntensity: 1.2 },
     csm,
+    opts,
   );
   const wood = createLitMaterial(
     { map: mWood.map, normalMap: mWood.normalMap, roughnessMap: mWood.roughnessMap, color: 0xd8b38d, metalness: 0.0, roughness: 1.0, envMapIntensity: 0.35 },
     csm,
+    opts,
   );
   const leather = createLitMaterial(
     { map: mLeather.map, normalMap: mLeather.normalMap, roughnessMap: mLeather.roughnessMap, color: 0x4a2c1d, metalness: 0.0, roughness: 1.0, envMapIntensity: 0.3 },
     csm,
+    opts,
   );
   const cloth = createLitMaterial(
     { map: mCloth.map, normalMap: mCloth.normalMap, roughnessMap: mCloth.roughnessMap, color: 0x9c2b22, metalness: 0.0, roughness: 1.0, envMapIntensity: 0.3 },
     csm,
+    opts,
   );
   return { steel, darkSteel, gold, wood, leather, cloth };
 }
@@ -175,7 +177,7 @@ export function buildWeaponMesh(id, mats, detail = 'high') {
 
   // Grip, wrap, and pommel for all weapons.
   addMesh(g, new THREE.CylinderGeometry(0.03, 0.034, 0.24, 10), mats.leather, 0, 0.02, 0);
-  addMesh(g, new THREE.CylinderGeometry(0.036, 0.036, 0.035, 10), mats.brass || mats.gold, 0, 0.13, 0);
+  addMesh(g, new THREE.CylinderGeometry(0.036, 0.036, 0.035, 10), mats.gold, 0, 0.13, 0);
   const pommel = new THREE.SphereGeometry(0.052, 10, 8);
   pommel.scale(1, 0.9, 1);
   addMesh(g, pommel, mats.gold, 0, -0.11, 0);
