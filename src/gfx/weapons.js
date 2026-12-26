@@ -31,7 +31,7 @@ export function buildWeaponMaterials(lib, csm) {
     csm,
   );
   const wood = createLitMaterial(
-    { map: mWood.map, normalMap: mWood.normalMap, roughnessMap: mWood.roughnessMap, color: 0x5d4433, metalness: 0.0, roughness: 1.0, envMapIntensity: 0.35 },
+    { map: mWood.map, normalMap: mWood.normalMap, roughnessMap: mWood.roughnessMap, color: 0xd8b38d, metalness: 0.0, roughness: 1.0, envMapIntensity: 0.35 },
     csm,
   );
   const leather = createLitMaterial(
