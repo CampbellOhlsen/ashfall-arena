@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Ashfall Arena — a 3D melee PvP game for up to six friends. Pick a weapon, share a room link, and fight in the ruins." />
+    <meta name="theme-color" content="#070b12" />
+    <title>Ashfall Arena</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas" aria-label="Ashfall Arena game view"></canvas>
+
+      <!-- Loading -->
+      <section id="loading" class="overlay overlay-center">
+        <div class="loading-box">
+          <div class="loading-rune" aria-hidden="true"></div>
+          <div class="eyebrow">THE ASHEN COURT</div>
+          <h1 class="loading-title">ASHFALL</h1>
+          <p id="loading-text" class="hint">Forging the arena...</p>
+        </div>
+      </section>
+
+      <!-- Landing -->
+      <section id="landing" class="overlay hidden">
+        <div class="landing-wrap">
+          <div class="hero">
+            <div class="eyebrow">A 3D MELEE ARENA FOR UP TO SIX</div>
+            <h1 class="logo">ASHFALL</h1>
+            <div class="logo-sub">THE ASHEN COURT</div>
+            <p class="lede">
+              Six fighters. Four weapons. One ruined court in the fog. Create a room, share the link,
+              and settle it with steel.
+            </p>
+            <ul class="feature-list">
+              <li><b>Sword</b> for quick cuts</li>
+              <li><b>Axe</b> for heavy steps</li>
+              <li><b>Hammer</b> to break guards</li>
+              <li><b>Spear</b> to keep them away</li>
+            </ul>
+            <div class="landing-keys">
+              <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move</span>
+              <span><kbd>Mouse</kbd> Look &amp; aim</span>
+              <span><kbd>LMB</kbd> Attack</span>
+              <span><kbd>RMB</kbd> Block / Parry</span>
+              <span><kbd>Space</kbd> Dodge</span>
+              <span><kbd>Shift</kbd>+<kbd>LMB</kbd> Heavy</span>
+            </div>
+          </div>
+
+          <div class="panel start-panel">
+            <div class="panel-title">Enter the court</div>
+            <label class="field">
+              <span>Fighter name</span>
+              <input id="name-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Wanderer" />
+            </label>
+
+            <div class="field-label">Choose your weapon</div>
+            <div id="landing-weapons" class="weapon-grid"></div>
+
+            <div class="field-label">Armor set</div>
+            <div id="landing-armors" class="armor-row"></div>
+
+            <div class="field-label">Room code</div>
+            <div class="join-row">
+              <input id="room-input" type="text" maxlength="4" autocomplete="off" spellcheck="false" placeholder="ABCD" aria-label="Room code" />
+              <button id="enter-btn" class="btn secondary" type="button">Join with code</button>
+            </div>
+            <div class="cta-row">
+              <button id="create-btn" class="btn primary" type="button">Create room</button>
+            </div>
+            <p id="landing-hint" class="hint" role="status"></p>
+            <p class="fine-print">Desktop browser with mouse and keyboard. Up to 6 players per room.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Lobby -->
+      <section id="lobby" class="overlay hidden">
+        <div class="lobby-wrap">
+          <div class="panel lobby-panel">
+            <div class="room-head">
+              <div>
+                <div class="eyebrow">INVITE CODE</div>
+                <div id="lobby-code" class="room-code">----</div>
+              </div>
+              <div class="room-actions">
+                <button id="copy-link-lobby" class="btn secondary" type="button">Copy invite link</button>
+                <button id="leave-btn" class="btn ghost" type="button">Leave</button>
+              </div>
+            </div>
+
+            <div class="lobby-grid">
+              <div class="lobby-col">
+                <h2>Warband <span id="lobby-count" class="h2-count">0 / 6</span></h2>
+                <div id="lobby-players" class="lobby-players"></div>
+              </div>
+              <div class="lobby-col">
+                <h2>Loadout</h2>
+                <div class="field-label">Weapon</div>
+                <div id="lobby-weapons" class="weapon-grid compact"></div>
+                <div class="field-label">Armor set</div>
+                <div id="lobby-armors" class="armor-row"></div>
+                <p id="lobby-status" class="hint"></p>
+                <button id="start-btn" class="btn primary wide" type="button">Start round</button>
+              </div>
+            </div>
+
+            <div class="lobby-controls">
+              <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move</span>
+              <span><kbd>Mouse</kbd> Look &amp; aim</span>
+              <span><kbd>LMB</kbd> Attack</span>
+              <span><kbd>Shift</kbd>+<kbd>LMB</kbd> Heavy</span>
+              <span><kbd>RMB</kbd> Block / Parry</span>
+              <span><kbd>Space</kbd> Dodge</span>
+              <span><kbd>C</kbd> Cinematic</span>
+              <span><kbd>H</kbd> Help</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- HUD -->
+      <div id="hud" class="hidden" aria-hidden="true">
+        <div id="nameplates" class="nameplates"></div>
+
+        <div class="hud-top">
+          <div class="hud-left glass">
+            <div class="hud-room">ROOM <b id="hud-code">----</b></div>
+            <div id="hud-objective" class="hud-objective">First to 8 kills · 100s</div>
+          </div>
+          <div class="hud-center">
+            <div id="hud-timer" class="timer">1:40</div>
+            <div id="hud-phase" class="phase-pill">ROUND 1</div>
+          </div>
+          <div class="hud-right glass">
+            <div id="hud-scores" class="score-strip"></div>
+          </div>
+        </div>
+
+        <div id="kill-feed" class="kill-feed"></div>
+
+        <div id="crosshair" class="crosshair" aria-hidden="true">
+          <i class="ch-top"></i><i class="ch-right"></i><i class="ch-bottom"></i><i class="ch-left"></i><b></b>
+        </div>
+        <div id="hitmarker" class="hitmarker"></div>
+        <div class="aim-wrap glass">
+          <span class="aim-label">AIM</span>
+          <b id="aim-readout">TORSO</b>
+        </div>
+        <div id="mouse-hint" class="mouse-hint"><kbd>Esc</kbd> releases mouse cursor</div>
+        <div id="cine-badge" class="cine-badge hidden">CINEMATIC CAMERA · <kbd>C</kbd> to exit</div>
+
+        <div class="hud-bottom">
+          <div class="vitals glass">
+            <div class="vital-row">
+              <span class="vital-label">Health</span>
+              <div class="bar health"><div id="hp-fill"></div></div>
+              <span id="hp-text" class="vital-num">100</span>
+            </div>
+            <div class="vital-row">
+              <span class="vital-label">Stamina</span>
+              <div class="bar stamina"><div id="st-fill"></div></div>
+              <span id="st-text" class="vital-num">100</span>
+            </div>
+            <div class="weapon-line">
+              <span id="hud-weapon">Sword</span>
+              <span id="hud-armor" class="dim">Vanguard</span>
+              <span id="hud-guard" class="guard-tag hidden">GUARDING</span>
+            </div>
+          </div>
+          <div id="hud-hints" class="hud-hints glass">
+            <span><kbd>LMB</kbd> Attack</span>
+            <span><kbd>Shift</kbd>+<kbd>LMB</kbd> Heavy</span>
+            <span><kbd>RMB</kbd> Block · tap to parry</span>
+            <span><kbd>Space</kbd> Dodge</span>
+            <span><kbd>C</kbd> Cinematic</span>
+            <span><kbd>Esc</kbd> Release cursor</span>
+            <span><kbd>F3</kbd> Stats</span>
+          </div>
+        </div>
+
+        <div id="respawn" class="respawn hidden">
+          <div class="eyebrow">YOU FELL</div>
+          <div id="respawn-count" class="respawn-count">3.0</div>
+          <div class="hint">Returning to the court...</div>
+        </div>
+      </div>
+
+      <!-- Score screen -->
+      <section id="endscreen" class="overlay hidden">
+        <div class="panel endscreen-panel">
+          <div class="eyebrow" id="end-eyebrow">ROUND COMPLETE</div>
+          <h2 id="end-title">Victory</h2>
+          <p id="end-sub" class="hint"></p>
+          <table class="score-table">
+            <thead>
+              <tr><th>#</th><th>Fighter</th><th>Weapon</th><th>Kills</th><th>Deaths</th><th>Score</th></tr>
+            </thead>
+            <tbody id="score-body"></tbody>
+          </table>
+          <div class="end-actions">
+            <button id="rematch-btn" class="btn primary" type="button">Rematch</button>
+            <span id="end-wait" class="hint"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Help -->
+      <section id="help" class="overlay overlay-center hidden">
+        <div class="panel help-panel">
+          <div class="eyebrow">HOW TO FIGHT</div>
+          <h2>Controls</h2>
+          <div class="help-grid">
+            <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></div><div>Move. Your fighter faces where the camera looks, so A/D strafes.</div>
+            <div><kbd>Mouse</kbd></div><div>Move the mouse to turn the camera and aim. Left click attacks and captures the mouse for mouse look. Press Esc to release the cursor; click the arena to capture it again. Mouse up aims high (head), mouse down aims low (legs).</div>
+            <div><kbd>LMB</kbd></div><div>Light attack. Damage depends on the body part you hit: head ×2, torso ×1, limbs ×0.75.</div>
+            <div><kbd>Shift</kbd>+<kbd>LMB</kbd></div><div>Heavy attack: slower, costs more stamina, deals ×1.5 damage, and steps forward with root motion.</div>
+            <div><kbd>RMB</kbd> hold</div><div>Block frontal hits with stamina. Press it just before a hit lands (about 0.23s) to parry and stun the attacker.</div>
+            <div><kbd>Space</kbd></div><div>Dodge in your move direction. Costs stamina and gives brief invulnerability frames.</div>
+            <div><kbd>C</kbd></div><div>Cinematic camera with depth of field and motion blur. It also turns on by itself when the round ends.</div>
+            <div><kbd>F3</kbd></div><div>Show the performance overlay (FPS, frame ms, draw calls, occlusion count).</div>
+            <div><kbd>H</kbd> / <kbd>Esc</kbd></div><div>Open or close this help. Esc also releases a captured mouse cursor.</div>
+          </div>
+          <button id="help-close" class="btn secondary" type="button">Close</button>
+        </div>
+      </section>
+
+      <!-- Disconnected -->
+      <section id="disconnect" class="overlay overlay-center hidden">
+        <div class="panel disconnect-panel">
+          <div class="eyebrow">SIGNAL LOST</div>
+          <h2>Connection lost</h2>
+          <p id="disconnect-text" class="hint">The room connection closed.</p>
+          <button id="reconnect-btn" class="btn primary" type="button">Return to title</button>
+        </div>
+      </section>
+
+      <div id="damage-vignette" class="damage-vignette"></div>
+      <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+      <div id="stats" class="stats hidden"></div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
