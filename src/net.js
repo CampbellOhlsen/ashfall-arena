@@ -1,3 +1,6 @@
+// Side-effect import: starts the sound system when the client module loads.
+import './audio/install.js';
+
 // Tiny WebSocket client. Messages are JSON objects with a `type` field.
 export class NetClient {
   constructor(url) {
