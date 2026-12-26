@@ -417,26 +417,32 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
   scene.background = new THREE.Color(0x070b12);
   scene.fog = new THREE.FogExp2(0x101a24, 0.021);
 
-  // Image-based lighting for PBR reflections and soft ambient fill.
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envScene = new RoomEnvironment();
-  const envRT = pmrem.fromScene(envScene, 0.04);
-  scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.32;
-  pmrem.dispose();
+  // Image-based lighting for PBR reflections and soft ambient fill. The low tier
+  // uses Lambert materials, which ignore the environment map, so skip building it.
+  if (!low) {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new RoomEnvironment();
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.32;
+    pmrem.dispose();
+    envScene.dispose?.();
+  }
 
-  const hemi = new THREE.HemisphereLight(0x9bb4de, 0x2b1c13, 0.62);
+  // Low tier has no environment map (Lambert materials), so the hemisphere fill is
+  // raised to keep roughly the same overall brightness as the high tier.
+  const hemi = new THREE.HemisphereLight(0x9bb4de, 0x2b1c13, low ? 1.3 : 0.62);
   scene.add(hemi);
 
   // Cascaded sun/moon shadows: 2 splits on high, 1 lightweight cascade on low.
   const moonDir = new THREE.Vector3(-0.42, 0.6, -0.68).normalize();
   const lightDirection = moonDir.clone().negate();
   const csm = new CSM({
-    maxFar: low ? 44 : 72,
+    maxFar: low ? 40 : 72,
     cascades: low ? 1 : 2,
     mode: 'practical',
     parent: scene,
-    shadowMapSize: low ? 1024 : 2048,
+    shadowMapSize: low ? 512 : 2048,
     lightDirection,
     camera,
     lightIntensity: 2.35,
@@ -453,7 +459,7 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
   }
   csm.updateFrustums();
 
-  const lit = (params, opts) => createLitMaterial(params, csm, opts);
+  const lit = (params, opts) => createLitMaterial(params, csm, { lite: low, ...opts });
 
   // Shared materials ------------------------------------------------------
   const groundMaps = repeatSet(lib.floor, 8, 8);
