@@ -9,8 +9,19 @@ import {
   attackTiming,
 } from '../shared/config.js';
 import { CharacterAnimator } from '../character/animator.js';
-import { Ragdoll } from '../character/ragdoll.js';
 import { WeaponTrail } from '../fx/trails.js';
+
+// Deaths and hit reactions now play on the model skeleton (Death_A / Hit_A), so the
+// old capsule ragdoll is not used. Keep the same tiny interface as a no-op.
+const NO_RAGDOLL = {
+  active: false,
+  limp: false,
+  activateHit() {},
+  becomeLimp() {},
+  reset() {},
+  update() {},
+  dispose() {},
+};
 
 export class PlayerView {
   constructor({ id, name, slot, weapon, armor, isLocal, scene, charFactory }) {
@@ -27,7 +38,7 @@ export class PlayerView {
     this.rig = charFactory.build({ armor, weapon, color: PLAYER_COLORS[slot % PLAYER_COLORS.length] });
     scene.add(this.rig.group);
     this.animator = new CharacterAnimator(this.rig, { trail: this.trail });
-    this.ragdoll = new Ragdoll(scene, this.rig);
+    this.ragdoll = NO_RAGDOLL;
 
     // Network/interpolated state.
     this.x = 0;
@@ -262,9 +273,9 @@ export class PlayerView {
       this.rig.group.rotation.y = this.rot;
     }
 
-    let rootMotion = 0;
-    if (!this.animator.dead) {
-      rootMotion = this.animator.update(dt, now, {
+    // The animator keeps running while dead so the death clip plays to its last frame.
+    const rootMotion =
+      this.animator.update(dt, now, {
         rot: this.rot,
         vx: this.vx,
         vz: this.vz,
@@ -273,9 +284,6 @@ export class PlayerView {
         health: this.hp,
         dodging: this.isLocal && ctx ? ctx.dodging : this.dodging,
       }) || 0;
-    } else {
-      this.trail.update(now / 1000);
-    }
 
     // Ragdoll handles active-hit recovery and limp simulation.
     if (this.ragdoll.active || this.ragdoll.limp) {
