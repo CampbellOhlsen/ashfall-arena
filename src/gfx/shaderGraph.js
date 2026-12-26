@@ -180,8 +180,8 @@ export function buildDamageFlashGraph({ color = 0xff5a24 } = {}) {
   const view = varNode('vViewPosition');
   const flash = uniformNode('uFlash', 0);
   const flashColor = uniformNode('uFlashColor', new THREE.Color(color));
-  const facing = saturate(fnNode('dot', fnNode('normalize', view), normal));
-  const fresnel = fnNode('pow', sub(1.0, facing), 2.0);
+  const facing = clampNode(fnNode('dot', fnNode('normalize', view), normal), 0.0, 1.0);
+  const fresnel = fnNode('pow', maxNode(0.0, sub(1.0, facing)), 2.0);
   const rim = add(mul(fresnel, 0.75), 0.35);
   const node = mul(mul(flashColor, flash), rim);
   const compiled = compileExpression(node);
