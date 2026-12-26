@@ -107,11 +107,15 @@ function makeBeamMaterial(color) {
       varying vec2 vUv;
       varying vec3 vNormalW;
       varying vec3 vViewDir;
+      vec3 safeNormalize(vec3 v) {
+        float l2 = dot(v, v);
+        return l2 > 1e-8 ? v * inversesqrt(l2) : vec3(0.0, 0.0, 1.0);
+      }
       void main() {
         vUv = uv;
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        vNormalW = normalize(mat3(modelMatrix) * normal);
-        vViewDir = normalize(cameraPosition - wp.xyz);
+        vNormalW = safeNormalize(mat3(modelMatrix) * normal);
+        vViewDir = safeNormalize(cameraPosition - wp.xyz);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -121,10 +125,17 @@ function makeBeamMaterial(color) {
       varying vec2 vUv;
       varying vec3 vNormalW;
       varying vec3 vViewDir;
+      vec3 safeNormalize(vec3 v) {
+        float l2 = dot(v, v);
+        return l2 > 1e-8 ? v * inversesqrt(l2) : vec3(0.0, 0.0, 1.0);
+      }
       void main() {
-        float rim = pow(1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir))), 1.7);
+        // Clamp the dot product: floating point can push it just past 1.0, which
+        // would make the pow() base negative (NaN) and poison the HDR bloom chain.
+        float ndv = clamp(abs(dot(safeNormalize(vNormalW), safeNormalize(vViewDir))), 0.0, 1.0);
+        float rim = pow(max(0.0, 1.0 - ndv), 1.7);
         float along = smoothstep(0.0, 0.2, vUv.y) * (1.0 - smoothstep(0.5, 1.0, vUv.y));
-        float a = rim * along;
+        float a = clamp(rim * along, 0.0, 1.0);
         gl_FragColor = vec4(uColor * (0.35 + a * 1.35) * uOpacity, a * uOpacity);
       }
     `,
@@ -182,7 +193,7 @@ function buildSkydome(low) {
         float twinkle = 0.65 + 0.35 * sin(uTime * 1.7 + rnd * 90.0);
         col += vec3(0.75, 0.85, 1.0) * star * twinkle * smoothstep(0.15, 0.55, d.y) * 0.55;
         // Warm haze low on the horizon.
-        col += vec3(0.16, 0.07, 0.025) * pow(1.0 - clamp(d.y, 0.0, 1.0), 9.0);
+        col += vec3(0.16, 0.07, 0.025) * pow(max(0.0, 1.0 - clamp(d.y, 0.0, 1.0)), 9.0);
         gl_FragColor = vec4(col, 1.0);
       }
   `;
@@ -203,7 +214,7 @@ function buildSkydome(low) {
         float rnd = hash(cell);
         float star = step(0.993, rnd) * smoothstep(0.7, 0.0, length(fract(sp) - 0.5));
         col += vec3(0.75, 0.85, 1.0) * star * smoothstep(0.15, 0.55, d.y) * 0.55;
-        col += vec3(0.16, 0.07, 0.025) * pow(1.0 - h, 9.0);
+        col += vec3(0.16, 0.07, 0.025) * pow(max(0.0, 1.0 - h), 9.0);
         gl_FragColor = vec4(col, 1.0);
       }
   `;
