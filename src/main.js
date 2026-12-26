@@ -90,6 +90,11 @@ let helpOpen = false;
 let lastToast = { text: '', t: 0 };
 let hitmarkerTimer = null;
 let vignetteTimer = null;
+const isTouchDevice = !!(
+  (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+  (navigator.maxTouchPoints > 0 && 'ontouchstart' in window)
+);
+if (isTouchDevice) document.body.classList.add('touch');
 
 // ---------------------------------------------------------------------------
 // Weapon icons and loadout cards
@@ -772,8 +777,16 @@ const ui = {
   parryFeedback,
   killFeed: addKillFeed,
   toast,
+  setPaused(show) {
+    $('pause').classList.toggle('hidden', !show);
+  },
+  setMouseLock(locked) {
+    const el = $('mouse-hint');
+    if (el) el.classList.toggle('hidden', !locked || isTouchDevice);
+  },
   roundStart() {
     clearKillFeed();
+    $('pause').classList.add('hidden');
     $('hitmarker').classList.remove('show');
     $('respawn').classList.add('hidden');
     $('damage-vignette').classList.remove('show', 'low');
@@ -921,6 +934,8 @@ async function boot() {
   $('rematch-btn').addEventListener('click', () => {
     if (net && joined) net.send({ type: 'start' });
   });
+  // Pause overlay (shown when Esc frees the mouse): a click captures the mouse again.
+  $('pause').addEventListener('click', () => game.resume());
   $('help-close').addEventListener('click', () => setHelp(false));
   $('help').addEventListener('click', (e) => {
     if (e.target === $('help')) setHelp(false);
