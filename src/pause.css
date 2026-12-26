@@ -1,0 +1,41 @@
+/* Pause overlay and touch-device hint rules. Imported from index.html. */
+/* Pause overlay: shown when Esc releases the captured mouse during a round */
+.pause-overlay {
+  z-index: 30;
+  cursor: pointer;
+  background: rgba(4, 7, 11, 0.45);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+
+.pause-panel {
+  padding: 26px 40px 24px;
+  text-align: center;
+  max-width: min(420px, calc(100vw - 40px));
+}
+
+.pause-panel h2 {
+  margin: 8px 0 10px;
+  font-family: var(--display);
+  font-size: 26px;
+  letter-spacing: 0.06em;
+  color: #f2e6cf;
+}
+
+.pause-panel .hint {
+  margin: 0;
+}
+
+/* Touch devices have no mouse: hide the mouse hint */
+body.touch .mouse-hint,
+body.touch .landing-keys .key-mouse,
+body.touch .hud-hints .key-mouse,
+body.touch .lobby-controls .key-mouse {
+  display: none !important;
+}
+
+@media (pointer: coarse) {
+  .mouse-hint {
+    display: none !important;
+  }
+}
