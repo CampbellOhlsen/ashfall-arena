@@ -480,7 +480,7 @@ function renderLobby(state) {
         </div>`);
     }
   }
-  $('lobby-players').innerHTML = rows.join('');
+  setHTML('lobby-players', rows.join(''));
 
   const startBtn = $('start-btn');
   startBtn.disabled = !state.host;
@@ -490,7 +490,7 @@ function renderLobby(state) {
       ? 'You are the host. Start solo to practise, or send the invite link to friends.'
       : 'You are the host. Start when everyone has picked a weapon.'
     : `Waiting for ${hostPlayer ? esc(hostPlayer.name) : 'the host'} to start. You can change gear until the round begins.`;
-  $('lobby-status').innerHTML = loadoutLocked ? 'Gear is locked while you are alive in a round.' : statusText;
+  setHTML('lobby-status', loadoutLocked ? 'Gear is locked while you are alive in a round.' : statusText);
   if (selectedWeapon && selectedArmor) {
     // Selected states are handled by syncLoadoutUI; this keeps ARIA in step after server updates.
   }
@@ -522,7 +522,7 @@ function renderEndScreen(state) {
     : winner.id === state.selfId
       ? `You claim the Ashen Court with ${winner.score} points.`
       : `${winner.name} claims the Ashen Court with ${winner.score} points.`;
-  $('score-body').innerHTML = sorted
+  setHTML('score-body', sorted
     .map((p, i) => {
       const cls = [p.id === state.selfId ? 'row-self' : '', winner && p.id === winner.id ? 'row-winner' : ''].join(' ').trim();
       return `
@@ -535,7 +535,7 @@ function renderEndScreen(state) {
           <td>${p.score}</td>
         </tr>`;
     })
-    .join('');
+    .join(''));
   const rematch = $('rematch-btn');
   rematch.disabled = !state.host;
   rematch.textContent = state.host ? 'Rematch' : 'Waiting for host';
@@ -579,6 +579,20 @@ function flashVignette() {
   vignetteTimer = setTimeout(() => v.classList.remove('show'), 110);
 }
 
+// The HUD refreshes about 11 times a second. Cache the last value written to each
+// field so the DOM is only touched when something actually changes.
+const hudCache = {};
+function setText(id, text) {
+  if (hudCache[id] === text) return;
+  hudCache[id] = text;
+  $(id).textContent = text;
+}
+function setHTML(id, html) {
+  if (hudCache[id] === html) return;
+  hudCache[id] = html;
+  $(id).innerHTML = html;
+}
+
 function updateHud(state) {
   if (!state || !state.connected) return;
   const phase = state.phase;
@@ -591,7 +605,7 @@ function updateHud(state) {
 
   // Room code appears in both lobby and HUD.
   if (state.room) {
-    $('hud-code').textContent = state.room;
+    setText('hud-code', state.room);
     if ($('room-input').value !== state.room && !document.activeElement?.matches?.('#room-input')) {
       $('room-input').value = state.room;
     }
@@ -629,41 +643,45 @@ function updateHud(state) {
   v.classList.toggle('low', hp <= 30 && me.alive && hp > 0);
   if (!me.alive) v.classList.remove('low');
 
-  $('hud-objective').textContent = `First to ${state.scoreLimit} kills · ${state.roundSeconds}s`;
-  const timer = $('hud-timer');
-  timer.textContent = formatTime(state.timeLeft);
-  timer.classList.toggle('danger', state.timeLeft <= 10);
-  const phasePill = $('hud-phase');
-  phasePill.textContent = me.cinematic ? 'CINEMATIC' : state.timeLeft <= 10 ? 'FINAL SECONDS' : 'ROUND';
+  setText('hud-objective', `First to ${state.scoreLimit} kills · ${state.roundSeconds}s`);
+  setText('hud-timer', formatTime(state.timeLeft));
+  $('hud-timer').classList.toggle('danger', state.timeLeft <= 10);
+  setText('hud-phase', me.cinematic ? 'CINEMATIC' : state.timeLeft <= 10 ? 'FINAL SECONDS' : 'ROUND');
 
-  $('hud-weapon').textContent = weaponName(me.weapon);
-  $('hud-armor').textContent = armorName(me.armor);
+  setText('hud-weapon', weaponName(me.weapon));
+  setText('hud-armor', armorName(me.armor));
   $('hud-guard').classList.toggle('hidden', !me.blocking);
 
   const aimLabel = me.aim >= 0.35 ? 'HEAD' : me.aim <= -0.35 ? 'LEGS' : 'TORSO';
-  const aimEl = $('aim-readout');
-  aimEl.textContent = aimLabel;
-  aimEl.style.color = aimLabel === 'HEAD' ? '#ffd66b' : aimLabel === 'LEGS' ? '#8fe3ff' : '#e7b86a';
+  setText('aim-readout', aimLabel);
+  const aimColor = aimLabel === 'HEAD' ? '#ffd66b' : aimLabel === 'LEGS' ? '#8fe3ff' : '#e7b86a';
+  if (hudCache.aimColor !== aimColor) {
+    hudCache.aimColor = aimColor;
+    $('aim-readout').style.color = aimColor;
+  }
 
   $('cine-badge').classList.toggle('hidden', !me.cinematic);
 
   // Score strip: highest score first.
   const ranked = [...state.players].sort((a, b) => b.score - a.score || b.kills - a.kills || a.slot - b.slot);
-  $('hud-scores').innerHTML = ranked
-    .map(
-      (p) => `
+  setHTML(
+    'hud-scores',
+    ranked
+      .map(
+        (p) => `
         <span class="score-chip ${p.id === state.selfId ? 'self' : ''} ${p.alive ? '' : 'dead'}">
           <span class="sc-dot" style="--dot:${slotColor(p.slot)}"></span>
           <span class="sc-name">${esc(p.name)}</span><b>${p.score}</b>
         </span>`,
-    )
-    .join('');
+      )
+      .join(''),
+  );
 
   // Respawn countdown.
   const respawnEl = $('respawn');
   if (me.waiting) {
     respawnEl.classList.remove('hidden');
-    $('respawn-count').textContent = Math.max(0, me.respawnIn / 1000).toFixed(1);
+    setText('respawn-count', Math.max(0, me.respawnIn / 1000).toFixed(1));
   } else {
     respawnEl.classList.add('hidden');
   }
