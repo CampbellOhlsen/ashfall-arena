@@ -95,6 +95,8 @@ export class Game {
     this.adaptiveWindow = [];
     this.adaptiveTime = 0;
     this.adaptiveEnabledAt = 0;
+    this.adaptiveHoldUntil = 0;
+    this.pendingPixelRatio = null;
     this.qualityInfo = null;
     this.tier = 'high';
     this.minPixelRatio = 0.5;
@@ -1221,7 +1223,7 @@ export class Game {
       this.adaptiveWindow.length = 0;
       this.adaptiveTime = 0;
     }
-    if (this.adaptiveTime >= 0.8 && this.adaptiveWindow.length >= 4) {
+    if (this.adaptiveTime >= 0.8 && this.adaptiveWindow.length >= 4 && this.pendingPixelRatio === null) {
       const a = this.adaptiveWindow.reduce((x, y) => x + y, 0) / this.adaptiveWindow.length;
       this.adaptiveWindow.length = 0;
       this.adaptiveTime = 0;
@@ -1229,12 +1231,13 @@ export class Game {
       if (a > 23 && this.pixelRatio > this.minPixelRatio + 0.005) {
         const step = a > 42 ? 0.14 : a > 32 ? 0.1 : 0.06;
         next = Math.max(this.minPixelRatio, +(this.pixelRatio - step).toFixed(2));
-      } else if (a < 15.2 && a > 5 && this.pixelRatio < this.maxPixelRatio - 0.005) {
-        next = Math.min(this.maxPixelRatio, +(this.pixelRatio + 0.04).toFixed(2));
+        // Hold the lower resolution for a while so it cannot bounce up and down.
+        this.adaptiveHoldUntil = nowPerf + 6000;
+      } else if (a < 14.5 && a > 5 && nowPerf >= this.adaptiveHoldUntil && this.pixelRatio < this.maxPixelRatio - 0.005) {
+        next = Math.min(this.maxPixelRatio, +(this.pixelRatio + 0.03).toFixed(2));
       }
       if (next !== this.pixelRatio) {
-        this.pixelRatio = next;
-        this.resize();
+        this.pendingPixelRatio = next;
       }
     }
 
@@ -1249,6 +1252,13 @@ export class Game {
   // -----------------------------------------------------------------------
 
   _loop(nowPerf) {
+    // Apply adaptive resolution before this frame is drawn. Resizing after a frame
+    // was drawn clears the canvas and shows one black frame.
+    if (this.pendingPixelRatio !== null) {
+      this.pixelRatio = this.pendingPixelRatio;
+      this.pendingPixelRatio = null;
+      this.resize();
+    }
     const dtRaw = (nowPerf - this.lastFrame) / 1000;
     this.lastFrame = nowPerf;
     const dt = Math.min(Math.max(dtRaw, 0.0005), 0.05);
