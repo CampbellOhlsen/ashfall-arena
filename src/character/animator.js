@@ -17,7 +17,6 @@ const ATTACK_CLIPS = {
   spear: { light: '1H_Melee_Attack_Stab', heavy: '2H_Melee_Attack_Stab' },
 };
 
-const _v = new THREE.Vector3();
 const _tip = new THREE.Vector3();
 const _base = new THREE.Vector3();
 
@@ -33,8 +32,6 @@ export class CharacterAnimator {
     this.current = null;
     this.currentKey = '';
     this.currentName = '';
-    this.lastTimeScale = 1;
-    this.attackStartOffset = 0;
 
     this.state = 'idle';
     this.blocking = false;
@@ -47,8 +44,6 @@ export class CharacterAnimator {
     this.animTime = 0;
     this.rootMotion = 0;
     this.lastNow = 0;
-    this.dodgeLean = 0;
-    this.bob = 0;
   }
 
   // ---- state machine --------------------------------------------------
@@ -143,7 +138,6 @@ export class CharacterAnimator {
     this.hitUntil = 0;
     this.parryUntil = 0;
     this.rootMotion = 0;
-    this.dodgeLean = 0;
     if (this.trail) this.trail.clear();
     if (this.mixer) this.mixer.stopAllAction();
     this.current = null;
@@ -196,7 +190,6 @@ export class CharacterAnimator {
     this.current = next;
     this.currentKey = k;
     this.currentName = name;
-    this.lastTimeScale = timeScale;
     return next;
   }
 
@@ -226,7 +219,6 @@ export class CharacterAnimator {
     this.current = next;
     this.currentKey = k;
     this.currentName = name;
-    this.lastTimeScale = timeScale;
     return next;
   }
 

@@ -358,27 +358,8 @@ function makeLeather(aniso) {
   );
 }
 
-// Fine mottled skin: warm albedo variation, pores in the normal map and soft roughness.
-function makeSkin(aniso) {
-  return buildPbrSet(
-    128,
-    (u, v) => {
-      const mott = fbmAt(u, v, 6, 6, 1201, 3);
-      const fine = fbmAt(u, v, 24, 24, 1217, 2);
-      const shade = 0.87 + (mott - 0.5) * 0.17 + (fine - 0.5) * 0.1;
-      return {
-        color: [shade, shade * 0.975, shade * 0.955],
-        rough: 0.56 + mott * 0.18,
-        height: fine * 0.55 + mott * 0.45,
-      };
-    },
-    0.7,
-    aniso,
-  );
-}
-
 // ---------------------------------------------------------------------------
-// Rune ring, decals, face
+// Rune ring and decals
 // ---------------------------------------------------------------------------
 
 export function makeRuneTexture() {
@@ -647,71 +628,6 @@ export function makeDecalTextures() {
   return { blood: makeSplatTexture(), scratch: makeScratchTexture(), impact: makeImpactTexture() };
 }
 
-// Stylized face plane texture. Eyes, brows and mouth are moved by morph targets.
-export function makeFaceTexture() {
-  const size = 128;
-  const c = makeCanvas(size);
-  const ctx = c.getContext('2d');
-  const skin = ctx.createLinearGradient(0, 0, 0, size);
-  skin.addColorStop(0, '#c79a74');
-  skin.addColorStop(1, '#9a6c4e');
-  ctx.fillStyle = skin;
-  ctx.fillRect(0, 0, size, size);
-  // Cheeks and nose shadow.
-  ctx.fillStyle = 'rgba(80,35,25,0.18)';
-  ctx.beginPath();
-  ctx.ellipse(32, 80, 17, 12, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.ellipse(96, 80, 17, 12, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(60,35,25,0.28)';
-  ctx.beginPath();
-  ctx.moveTo(64, 42);
-  ctx.lineTo(58, 76);
-  ctx.lineTo(70, 76);
-  ctx.closePath();
-  ctx.fill();
-  // Eyes.
-  for (const ex of [40, 88]) {
-    ctx.fillStyle = '#f1e8dc';
-    ctx.beginPath();
-    ctx.ellipse(ex, 52, 11, 6, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#2b2019';
-    ctx.beginPath();
-    ctx.arc(ex, 52, 4.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#fff';
-    ctx.beginPath();
-    ctx.arc(ex - 1.4, 50.6, 1.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // Brows and mouth.
-  ctx.strokeStyle = '#3a2518';
-  ctx.lineWidth = 5;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(27, 38);
-  ctx.lineTo(52, 39);
-  ctx.moveTo(76, 39);
-  ctx.lineTo(101, 38);
-  ctx.stroke();
-  ctx.strokeStyle = '#4a231c';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(48, 100);
-  ctx.lineTo(80, 100);
-  ctx.stroke();
-  // Helmet shadow at the top edge.
-  const sh = ctx.createLinearGradient(0, 0, 0, 30);
-  sh.addColorStop(0, 'rgba(0,0,0,0.65)');
-  sh.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = sh;
-  ctx.fillRect(0, 0, size, 30);
-  return finishTexture(c, { srgb: true, wrap: false, aniso: 4 });
-}
-
 export async function buildTextureLibrary(renderer) {
   const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const lib = {};
@@ -726,7 +642,6 @@ export async function buildTextureLibrary(renderer) {
   lib.metal = makeMetal(aniso);
   lib.cloth = makeCloth(aniso);
   lib.leather = makeLeather(aniso);
-  lib.skin = makeSkin(aniso);
   await tick();
   lib.rune = makeRuneTexture();
   lib.decals = makeDecalTextures();
@@ -745,10 +660,3 @@ export function repeatSet(set, rx, ry) {
   return out;
 }
 
-/** Clone a single texture with a repeat. */
-export function repeatTex(tex, rx = 1, ry = 1) {
-  const t = tex.clone();
-  t.needsUpdate = true;
-  t.repeat.set(rx, ry);
-  return t;
-}
