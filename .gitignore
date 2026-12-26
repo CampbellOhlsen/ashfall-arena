@@ -6,3 +6,6 @@ shots/
 .env.*
 .DS_Store
 /freebuff-sites-build/
+
+# fighter models are downloaded by scripts/fetch-models.mjs (see CREDITS.md)
+/public/models/*.glb
