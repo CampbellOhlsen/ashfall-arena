@@ -584,11 +584,6 @@ input[type="text"]:focus {
   cursor: not-allowed;
 }
 
-.armor-chip:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .armor-swatch {
   flex: none;
   width: 15px;
