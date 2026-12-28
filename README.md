@@ -17,7 +17,7 @@ Open `http://localhost:3000`.
 
 ## Play online
 
-- **Live link (temporary tunnel):** <https://hskoc-15-204-65-178.free.pinggy.net/>
+- **Live link (temporary tunnel):** <https://rqhhz-15-204-65-178.free.pinggy.net/>
   This is the production build from this repo (`npm run build` + `npm start`), served
   through a free Pinggy HTTPS tunnel. Free Pinggy tunnels last 60 minutes, show a
   one-time "Enter site" page, and stop when the tunnel process ends. Use this link

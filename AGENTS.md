@@ -46,6 +46,7 @@ This project builds small browser games that Campbell plays with friends. Most a
 - Send at most one progress update per 10 minutes.
 - Never include a full log or any secret value in a progress update. Send it with `curl` to `$DISCORD_WEBHOOK_URL`, and never print the URL. If the secret is missing, skip the update and say so in your reply.
 - When a deploy finishes and the game is live, post to Discord: a short message with the game name, what changed, and the live link.
+- After every push to main (any git update), post the play link to Discord, even when the change is small. Use the live link from the README; if the link in the README is dead, make a new public link first, update the README, then post it.
 - When you make a visual change, post a screenshot of it with the reply. For a deploy, also post the screenshot to Discord with the live link.
 - Post to Discord by sending the webhook URL from the `DISCORD_WEBHOOK_URL` secret. Use `curl` with multipart form data (`-F`) so the screenshot image attaches as a file (`file=@path`), and the text is the message content (`content=...`). Use the game's live link from its README (if it has none, use the link from `render.yaml` and say so).
 - Never print the webhook URL or the secret value in the chat, logs, screenshots or commits.
