@@ -60,7 +60,33 @@ test('roll goes in the move direction, or forward when standing still, and is se
   // Roll pose: low tuck, forward tumble about the body centre, then upright again.
   assert.match(read('src/game/playerView.js'), /pivot\.rotation\.x = ease \* Math\.PI \* 2;/);
   assert.match(read('src/game/playerView.js'), /pivot\.position\.y = this\.rig\.rollPivotBaseY \* crouch;/);
-  assert.match(read('src/character/animator.js'), /ROLL_CLIP = 'Dodge_Forward'/);
+  // The knight pack has no roll clip: the tuck is a code pose over the same 280 ms window.
+  assert.match(animatorJs, /const TUCK = \{/);
+  assert.match(read('src/game/playerView.js'), /ac\.rollK = rollK;/);
+});
+
+test('the four fighters use the vinish.dev knights (CC BY 4.0) and keep the shared rig', () => {
+  const modelsJs = read('src/character/models.js');
+  const fetchJs = read('scripts/fetch-models.mjs');
+  const credits = read('CREDITS.md');
+  const config = read('src/shared/config.js');
+  const models = ['plate-armour-knight', 'chain-mail-knight', 'great-helm-knight', 'black-knight'];
+  for (const m of models) {
+    assert.match(config, new RegExp(`model: '${m}'`), `${m} is a class model`);
+    assert.ok(fetchJs.includes(`'${m}.glb'`), `${m}.glb is downloaded by the build`);
+    assert.ok(credits.includes(m.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())), `${m} is credited`);
+  }
+  // The old KayKit fighters and their clip packs are gone from the download list.
+  assert.ok(!/'(Rogue|Barbarian|Rogue_Hooded|Knight|Rig_Medium_[A-Za-z]+)\.glb':\s*\{/.test(fetchJs), 'no KayKit files are fetched');
+  assert.ok(/vinish\.dev/.test(fetchJs) && /CC BY 4\.0/.test(fetchJs), 'the download script names the source and licence');
+  assert.ok(/vinish\.dev/.test(credits), 'CREDITS.md credits vinish.dev');
+  // Bone map + ragdoll bones come from the same 17-bone skeleton for every knight.
+  for (const bone of ['Hips', 'Spine', 'Chest', 'Head', 'UpperArm_L', 'LowerArm_R', 'Hand_R', 'UpperLeg_L', 'Foot_L']) {
+    assert.ok(modelsJs.includes(`'${bone}'`), `models.js maps ${bone}`);
+  }
+  // Locomotion uses the clips that ship with each knight; nothing looks for KayKit clips.
+  assert.ok(!/Idle_A|Walking_A|Running_A|Melee_|Dodge_Forward|Hit_A|Death_A/.test(animatorJs), 'no KayKit clip names remain');
+  assert.ok(/'Idle'/.test(animatorJs) && /'Walk'/.test(animatorJs) && /'Run'/.test(animatorJs), 'Idle, Walk and Run are used');
 });
 
 test('controls, help and HUD labels say Roll, not Dodge', () => {

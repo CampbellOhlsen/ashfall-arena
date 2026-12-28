@@ -1,0 +1,14 @@
+"Knights" fighter models by vinish.dev — CC BY 4.0
+
+Models used in this game:
+"Plate Armour Knight" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Chain Mail Knight" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Great Helm Knight" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Black Knight" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+
+Pack: https://vinish.dev/free-3d-models/knights
+Licence: Creative Commons Attribution 4.0 International (CC BY 4.0)
+         https://creativecommons.org/licenses/by/4.0/
+Changes: the game scales each knight to fit its hitboxes, adds a coloured armband, and
+poses the arms and spine in code for attacks, blocks, hit reactions and the roll.
+The Idle, Walk and Run clips come with each model and are played by the game.

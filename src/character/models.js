@@ -1,63 +1,44 @@
-// Loads the rigged KayKit fighter models and their shared animation clips
-// (Adventurers 2.0 + Character Animations 1.1, CC0, see CREDITS.md) and fits them
-// to the game's existing hitbox heights. The world-space hitboxes and weapon reach in
-// shared/config.js are NOT changed; the model is only scaled/positioned to match.
+// Loads the rigged vinish.dev knight models (Knights pack, CC BY 4.0, see CREDITS.md)
+// and fits them to the game's existing hitbox heights. Each knight is one skinned mesh
+// on the same 17-bone humanoid skeleton (Hips, Spine, Chest, Neck, Head, arms, hands,
+// legs, feet) and carries its own Idle, Walk and Run clips. The world-space hitboxes
+// and weapon reach in shared/config.js are NOT changed; the model is only scaled and
+// positioned to match.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { CLASSES, getClass } from '../shared/config.js';
 import { buildWeaponMesh } from '../gfx/weapons.js';
 
-// Class -> model. duelist = Rogue, raider = Barbarian, warden = Rogue_Hooded,
-// juggernaut = Knight. All four use the same Rig_Medium skeleton and the same
-// animation library, so they share one visual style and scale.
+// Class -> model. duelist = Plate Armour Knight, raider = Chain Mail Knight,
+// warden = Great Helm Knight, juggernaut = Black Knight. All four share one skeleton
+// layout and scale, so they look like one company of knights.
 const CLASS_MODEL = Object.fromEntries(Object.values(CLASSES).map((c) => [c.id, c.model]));
-
-// Animation clip libraries for the Rig_Medium skeleton (names match the character bones).
-const ANIMATION_PACKS = [
-  'Rig_Medium_General', // Idle_A, Walking_A, Hit_A/B, Death_A
-  'Rig_Medium_MovementBasic', // Running_A, strafes, jumps
-  'Rig_Medium_MovementAdvanced', // Dodge_*, Walking_Backwards
-  'Rig_Medium_CombatMelee', // Melee_* attacks, blocking
-];
 
 const MODEL_URL = (name) => `/models/${name}.glb`;
 
 // Height of the roll pivot above the fighter's feet (metres): roughly the body centre.
 const ROLL_PIVOT_HEIGHT = 0.95;
 
+// Head bone height after fitting (metres). The head hit sphere is centred at 1.70 m.
+const TARGET_HEAD_Y = 1.62;
+
 // Used when the GLB files cannot be loaded: a plain stand-in so the game still runs.
 const FALLBACK_COLORS = { duelist: 0x3f6a4d, raider: 0x9a6a45, warden: 0x3d6252, juggernaut: 0x8c96a3 };
 
 const templateCache = new Map();
-const clipCache = new Map();
 let loadPromise = null;
 
 export function preloadCharacterModels() {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     const loader = new GLTFLoader();
-    // Load the shared animation clips once. Clips drive any character because every
-    // model uses the same bone names (root, hips, spine, chest, head, ...).
-    await Promise.all(
-      ANIMATION_PACKS.map(async (pack) => {
-        try {
-          const gltf = await loader.loadAsync(MODEL_URL(pack));
-          for (const clip of gltf.animations) {
-            if (!clipCache.has(clip.name)) clipCache.set(clip.name, clip);
-          }
-        } catch (err) {
-          console.warn(`[models] could not load ${pack}.glb, some animations will be missing`, err);
-        }
-      }),
-    );
-    const clips = [...clipCache.values()];
+    // Each knight file carries its own Idle, Walk and Run clips on the shared rig.
     const names = [...new Set(Object.values(CLASS_MODEL))];
     await Promise.all(
       names.map(async (name) => {
         try {
           const gltf = await loader.loadAsync(MODEL_URL(name));
-          gltf.animations = clips;
           templateCache.set(name, gltf);
           measureTemplate(name, gltf);
         } catch (err) {
@@ -70,22 +51,27 @@ export function preloadCharacterModels() {
   return loadPromise;
 }
 
-// Fit values, measured once per model: model units -> metres, with feet on y = 0.
+// Fit values, measured once per model: { box, headY } in model units, in the idle pose.
 const fitCache = new Map();
 
 function measureTemplate(name, gltf) {
-  // Put the model in its idle pose, measure its bounds, then restore.
+  // Put the model in its idle pose, measure its bounds and head bone height, then restore.
   const root = gltf.scene;
   const mixer = new THREE.AnimationMixer(root);
-  const idle = gltf.animations.find((a) => a.name === 'Idle_A');
+  const idle = gltf.animations.find((a) => a.name === 'Idle');
   if (idle) {
     mixer.clipAction(idle).play();
-    mixer.setTime(0.35);
+    mixer.setTime(0.1);
   }
   root.updateMatrixWorld(true);
   const box = new THREE.Box3();
   const v = new THREE.Vector3();
+  let headY = 0;
   root.traverse((o) => {
+    if (o.isBone && o.name === 'Head') {
+      o.getWorldPosition(v);
+      headY = v.y;
+    }
     if (!o.isSkinnedMesh) return;
     // Skinned bounds in world space via the posed skeleton.
     if (o.skeleton) o.skeleton.update();
@@ -102,22 +88,23 @@ function measureTemplate(name, gltf) {
   mixer.stopAllAction();
   mixer.uncacheRoot(root);
   if (box.isEmpty()) box.set(new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, 1.8, 0.5));
-  fitCache.set(name, box.clone());
+  fitCache.set(name, { box: box.clone(), headY });
   return box;
 }
 
 /**
  * Fit transform for a model in the character group's local space (Y up, +Z forward,
- * origin between the feet). Target height matches the hitboxes: head centre 1.70 m.
+ * origin between the feet). The Head bone lands at TARGET_HEAD_Y so the head sits in
+ * the 1.70 m hit sphere, and the feet rest on y = 0. Scaling by the head bone (not the
+ * bounding box) keeps a knight with a tall plume the same body size as the others.
  */
 function fitFor(name) {
-  const box = fitCache.get(name);
-  if (!box) return { scale: 1, y: 0 };
-  const height = Math.max(0.5, box.max.y - box.min.y);
-  // Head top just above the 1.70 m head-sphere centre (radius 0.25 -> top about 1.95 m).
-  const TARGET_HEIGHT = 1.92;
-  const scale = TARGET_HEIGHT / height;
-  return { scale, y: -box.min.y * scale };
+  const m = fitCache.get(name);
+  if (!m) return { scale: 1, y: 0 };
+  const height = Math.max(0.5, m.box.max.y - m.box.min.y);
+  const base = m.headY > 0.3 ? m.headY : height * 0.9;
+  const scale = TARGET_HEAD_Y / base;
+  return { scale, y: -m.box.min.y * scale };
 }
 
 /**
@@ -126,10 +113,11 @@ function fitFor(name) {
  * is off screen costs no draw calls, and an on-screen one never loses a limb.
  */
 function figureBounds(modelName) {
-  const box = fitCache.get(modelName);
+  const m = fitCache.get(modelName);
   const center = new THREE.Vector3(0, 0.95, 0);
   let radius = 1.5;
-  if (box) {
+  if (m) {
+    const box = m.box;
     box.getCenter(center);
     radius = box.getSize(new THREE.Vector3()).length() * 0.5 * 1.2 + 0.15;
   }
@@ -159,18 +147,23 @@ function prepMaterials(model, csm, lite, bounds = null) {
       if (map) map.anisotropy = Math.min(4, map.anisotropy || 1);
       if (lite) {
         // Low tier: Lambert keeps the model texture; no PBR or environment lookup.
-        mat = new THREE.MeshLambertMaterial({ map, color: src.color.clone() });
+        // The tint is darkened so the pale steel does not glare under the warm lights.
+        mat = new THREE.MeshLambertMaterial({ map, color: src.color.clone().multiplyScalar(0.62) });
       } else {
+        // The knights ship as shiny PBR steel, which blew out to near white under the
+        // arena's warm lights and environment map. Keep the textures and normal maps
+        // but pull the metalness down and darken the tint so plate reads as steel.
         mat = src.clone();
         mat.side = src.side;
         if (map) mat.map.needsUpdate = true;
-        // The pack is hand-painted: keep it mostly matte with a soft sheen.
-        mat.metalness = 0.08;
-        mat.roughness = 0.62;
-        mat.envMapIntensity = 0.55;
+        if (mat.map) mat.map.anisotropy = Math.min(4, mat.map.anisotropy || 1);
+        mat.color.multiplyScalar(0.5);
+        mat.metalness = Math.min(mat.metalness ?? 0.6, 0.45);
+        mat.roughness = Math.min(Math.max(mat.roughness ?? 0.6, 0.5), 0.85);
+        mat.envMapIntensity = 0.7;
       }
       if (csm) csm.setupMaterial(mat);
-      mat.userData.baseEmissive = mat.emissive.clone();
+      mat.userData.baseEmissive = mat.emissive ? mat.emissive.clone() : null;
       seen.set(src, mat);
       mats.push(mat);
     }
@@ -248,8 +241,7 @@ export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false
   const tint = new THREE.Color(color || 0x888888).lerp(new THREE.Color(0xffffff), 0.25);
   const mats = prepMaterials(model, csm, lite, figureBounds(modelName));
 
-  // Find bones by name. GLTFLoader strips dots from node names (hand.r -> handr),
-  // so lookups accept both spellings.
+  // Find bones by name. GLTFLoader strips dots from node names, so lookups accept both spellings.
   const nodes = {};
   model.traverse((o) => {
     nodes[o.name] = o;
@@ -257,7 +249,7 @@ export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false
   });
   const find = (name) => nodes[name] || nodes[name.replace(/\./g, '')] || null;
 
-  // The KayKit fighters face +Z natively, which matches the game's character forward.
+  // The vinish.dev knights face +Z natively, which matches the game's character forward.
   // holder (scaled, feet on y = 0) sits inside a roll pivot at the fighter's body centre,
   // so the dodge roll can tumble the whole fighter about its middle and keep it low.
   const fit = fitFor(modelName);
@@ -275,40 +267,74 @@ export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false
   group.name = 'character';
   group.add(rollPivot);
 
-  // Attach our weapon to the right hand slot, using the same local placement as the
-  // pack's own one-handed weapons so the blade sits in the hand.
-  const handSlot = find('handslot.r') || find('hand.r');
+  // Attach our weapon to the right hand bone. Weapons are authored along +Y with the
+  // grip at the origin; the hand bone's rest +Y is up, so a small forward tilt makes the
+  // blade sit at the ready instead of straight up.
+  const handSlot = find('Hand_R') || find('handslot.r') || find('hand.r');
   if (handSlot) {
-    weaponGroup.position.set(0, 0.033, 0);
-    weaponGroup.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    weaponGroup.position.set(0, 0.01, 0);
+    weaponGroup.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.35);
     handSlot.add(weaponGroup);
   } else {
     weaponGroup.position.set(-0.36, 1.02, 0.25);
     group.add(weaponGroup);
   }
 
+  // Bone map used by the animator poses and the ragdoll. Names are the vinish rig's
+  // (Hips, Spine, Chest, ...); the older names are kept as a fallback.
   const boneMap = {
-    root: find('root'),
-    pelvis: find('hips'),
-    spine: find('spine'),
-    chest: find('chest'),
-    neck: find('chest'),
-    head: find('head'),
-    upperArmL: find('upperarm.l'),
-    lowerArmL: find('lowerarm.l'),
-    handL: find('hand.l'),
-    upperArmR: find('upperarm.r'),
-    lowerArmR: find('lowerarm.r'),
-    handR: find('hand.r'),
-    upperLegL: find('upperleg.l'),
-    lowerLegL: find('lowerleg.l'),
-    footL: find('foot.l'),
-    upperLegR: find('upperleg.r'),
-    lowerLegR: find('lowerleg.r'),
-    footR: find('foot.r'),
+    root: find('root') || find('Armature') || find('Hips'),
+    pelvis: find('hips') || find('Hips'),
+    spine: find('spine') || find('Spine'),
+    chest: find('chest') || find('Chest'),
+    neck: find('neck') || find('Neck') || find('chest') || find('Chest'),
+    head: find('head') || find('Head'),
+    upperArmL: find('upperarm.l') || find('UpperArm_L'),
+    lowerArmL: find('lowerarm.l') || find('LowerArm_L'),
+    handL: find('hand.l') || find('Hand_L'),
+    upperArmR: find('upperarm.r') || find('UpperArm_R'),
+    lowerArmR: find('lowerarm.r') || find('LowerArm_R'),
+    handR: find('hand.r') || find('Hand_R'),
+    upperLegL: find('upperleg.l') || find('UpperLeg_L'),
+    lowerLegL: find('lowerleg.l') || find('LowerLeg_L'),
+    footL: find('foot.l') || find('Foot_L'),
+    upperLegR: find('upperleg.r') || find('UpperLeg_R'),
+    lowerLegR: find('lowerleg.r') || find('LowerLeg_R'),
+    footR: find('foot.r') || find('Foot_R'),
   };
+  // Rest orientation of every mapped bone, so code poses can be cleared again.
+  const restQuat = {};
+  for (const [key, bone] of Object.entries(boneMap)) {
+    if (bone) restQuat[key] = bone.quaternion.clone();
+  }
+  // Rest direction of each limb in the model's frame (from the bone to its child), so
+  // the animator can aim a limb by naming the direction it should point in. The child
+  // offset is in the parent bone's frame, so turn it by the parent's rest orientation.
+  const dirTo = (aKey, bKey) => {
+    const a = boneMap[aKey];
+    const b = boneMap[bKey];
+    if (!a || !b) return null;
+    const d = b.position.clone().normalize();
+    return restQuat[aKey] ? d.applyQuaternion(restQuat[aKey]) : d;
+  };
+  const restDir = {
+    armR: dirTo('upperArmR', 'lowerArmR') || new THREE.Vector3(-0.64, -0.77, 0),
+    elbowR: dirTo('lowerArmR', 'handR') || new THREE.Vector3(-0.64, -0.77, 0),
+    armL: dirTo('upperArmL', 'lowerArmL') || new THREE.Vector3(0.64, -0.77, 0),
+    elbowL: dirTo('lowerArmL', 'handL') || new THREE.Vector3(0.64, -0.77, 0),
+    legR: dirTo('upperLegR', 'lowerLegR') || new THREE.Vector3(0, -1, 0),
+    kneeR: dirTo('lowerLegR', 'footR') || new THREE.Vector3(0, -1, 0),
+    legL: dirTo('upperLegL', 'lowerLegL') || new THREE.Vector3(0, -1, 0),
+    kneeL: dirTo('lowerLegL', 'footL') || new THREE.Vector3(0, -1, 0),
+  };
+  restDir.handR = restDir.elbowR.clone();
+  restDir.handL = restDir.elbowL.clone();
+  // Rest direction of the weapon tip in the model's frame: the weapon is a child of
+  // Hand_R (blade up, tipped 0.35 rad forward), turned by the hand's rest orientation.
+  restDir.blade = new THREE.Vector3(0, Math.cos(0.35), Math.sin(0.35));
+  if (restQuat.handR) restDir.blade.applyQuaternion(restQuat.handR);
 
-  const clips = stripRootTranslation(template);
+  const clips = cleanClips(template);
   // Player colour armband on the left upper arm, so two fighters with the same class
   // are still easy to tell apart (the model textures keep their own palette).
   const ownedGeos = [];
@@ -321,6 +347,8 @@ export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false
     weaponGroup,
     mats,
     bones: boneMap,
+    restQuat,
+    restDir,
     clips,
     mixer,
     mixerRoot: model,
@@ -334,9 +362,9 @@ export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false
   });
 }
 
-/** Clean animation clips: remove root translation so locomotion stays in place
+/** Clean animation clips: remove any root translation so locomotion stays in place
  *  (the game moves the character group itself). */
-function stripRootTranslation(template) {
+function cleanClips(template) {
   return template.animations.map((clip) => {
     const c = clip.clone();
     c.tracks = c.tracks.filter((t) => {
@@ -349,7 +377,7 @@ function stripRootTranslation(template) {
   });
 }
 
-/** Player colour armband on the left upper arm. */
+/** Player colour armband on the left upper arm, wrapped around the arm bone. */
 function addArmband(bone, { tint, lite, csm, mats, ownedGeos }) {
   const bandMat = new THREE.MeshLambertMaterial({
     color: tint,
@@ -362,11 +390,15 @@ function addArmband(bone, { tint, lite, csm, mats, ownedGeos }) {
   }
   bandMat.userData.baseEmissive = bandMat.emissive.clone();
   if (csm) csm.setupMaterial(bandMat);
-  const bandGeo = new THREE.TorusGeometry(0.082, 0.022, 8, 18);
+  // Point the ring along the upper arm (towards its child bone) and sit it mid-arm.
+  const child = bone.children.find((c) => c.isBone);
+  const dir = child ? child.position.clone().normalize() : new THREE.Vector3(0, -1, 0);
+  const dist = child ? Math.min(0.13, child.position.length() * 0.55) : 0.1;
+  const bandGeo = new THREE.TorusGeometry(0.064, 0.019, 8, 18);
   ownedGeos.push(bandGeo);
   const band = new THREE.Mesh(bandGeo, bandMat);
-  band.rotation.x = Math.PI / 2;
-  band.position.set(0, 0.1, 0);
+  band.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+  band.position.copy(dir).multiplyScalar(dist);
   band.castShadow = true;
   bone.add(band);
   mats.push(bandMat);
@@ -411,6 +443,8 @@ function makeRig(base) {
     weaponGroup: base.weaponGroup,
     mats: base.mats,
     bones: base.bones || {},
+    restQuat: base.restQuat || {},
+    restDir: base.restDir || {},
     cls: base.cls,
     armor: base.cls, // kept as an alias for older call sites
     weaponId: base.weapon,

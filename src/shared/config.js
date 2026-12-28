@@ -123,12 +123,13 @@ export const WEAPONS = {
 // its own stat block, so the pick changes both the look and how the fighter plays.
 // Weapon reach, arc and lunge stay in WEAPONS; the class scales damage, timing,
 // stamina, speed, toughness and hit force a little around that weapon.
-// Models: Rogue, Barbarian, Rogue_Hooded and Knight from KayKit Adventurers 2.0 (CC0).
+// Models: Plate Armour Knight, Chain Mail Knight, Great Helm Knight and Black Knight
+// from the vinish.dev Knights pack (CC BY 4.0, see CREDITS.md).
 export const CLASSES = {
   duelist: {
     id: 'duelist',
     name: 'Duelist',
-    model: 'Rogue',
+    model: 'plate-armour-knight',
     weapon: 'sword',
     tagline: 'Quick blade, light feet',
     health: 100,
@@ -146,7 +147,7 @@ export const CLASSES = {
   raider: {
     id: 'raider',
     name: 'Raider',
-    model: 'Barbarian',
+    model: 'chain-mail-knight',
     weapon: 'axe',
     tagline: 'Wide cuts, strong arms',
     health: 106,
@@ -164,7 +165,7 @@ export const CLASSES = {
   warden: {
     id: 'warden',
     name: 'Warden',
-    model: 'Rogue_Hooded',
+    model: 'great-helm-knight',
     weapon: 'spear',
     tagline: 'Long reach, swift thrusts',
     health: 92,
@@ -182,7 +183,7 @@ export const CLASSES = {
   juggernaut: {
     id: 'juggernaut',
     name: 'Juggernaut',
-    model: 'Knight',
+    model: 'black-knight',
     weapon: 'hammer',
     tagline: 'Slow, crushing, hard to kill',
     health: 122,

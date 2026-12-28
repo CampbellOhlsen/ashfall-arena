@@ -1,30 +1,128 @@
 // Animation state machine for the rigged GLB fighters.
-// Body motion comes from the model's built-in animation clips, played through an
-// AnimationMixer. Gameplay timing is untouched: attack clips are time-scaled to the
-// exact windup/active/recover window in shared/config.js, so hitboxes, parries and
-// reach stay the same as before.
+// The vinish.dev knights carry Idle, Walk and Run clips. Attacks, the block, the
+// parry, hit reactions, stun and the roll tuck are posed in code by turning the arm,
+// spine and leg bones over the exact windup/active/recover window in shared/config.js,
+// so gameplay timing, hitboxes, parries and reach stay exactly as they were.
 import * as THREE from 'three';
 import { GAME, WEAPONS, classAttackTiming, classRunSpeed } from '../shared/config.js';
 import { GRIP_RADIUS } from '../gfx/weapons.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const easeOut = (t) => 1 - (1 - t) * (1 - t);
+const easeIn = (t) => t * t;
 
-// Weapon -> animation clip names from the KayKit Character Animations pack
-// (Rig_Medium_CombatMelee). Clip timing is stretched over the class attack window.
-const ATTACK_CLIPS = {
-  sword: { light: 'Melee_1H_Attack_Slice_Diagonal', heavy: 'Melee_1H_Attack_Chop' },
-  axe: { light: 'Melee_1H_Attack_Slice_Horizontal', heavy: 'Melee_2H_Attack_Chop' },
-  hammer: { light: 'Melee_2H_Attack_Chop', heavy: 'Melee_2H_Attack_Slice' },
-  spear: { light: 'Melee_1H_Attack_Stab', heavy: 'Melee_2H_Attack_Stab' },
+// ---------------------------------------------------------------------------
+// Code poses. The knight faces +Z; +X is its left side.
+//   spine / chest / head: Euler triples [x, y, z] in radians from rest (order YXZ).
+//     x > 0 leans forward, y > 0 twists to the left.
+//   armR / armL: direction the UPPER arm points, as a vector [x, y, z] in the model
+//     frame. elbowR / elbowL: direction of the forearm. blade: direction the weapon
+//     points (it is held in Hand_R, so the hand is turned to aim the blade).
+//     legR / legL: thigh direction. kneeR / kneeL: shin direction.
+//     Directions are normalised when applied.
+// Rest: the arms hang down and out at (minus / plus 0.64, -0.77, 0); legs straight
+// down; the weapon points up and a little forward.
+// ---------------------------------------------------------------------------
+const SWINGS = {
+  sword: {
+    // Quick diagonal slash: blade up over the right shoulder, down and across to the left.
+    light: {
+      w: { armR: [-0.4, 0.2, -0.9], elbowR: [-0.25, 0.8, -0.55], blade: [-0.3, 0.6, -0.74], spine: [-0.06, -0.3, 0], chest: [-0.03, -0.22, 0], armL: [0.5, -0.45, 0.74], elbowL: [0.1, 0.2, 0.97] },
+      s: { armR: [0.2, -0.35, 0.92], elbowR: [0.45, -0.6, 0.66], blade: [0.45, -0.5, 0.74], spine: [0.22, 0.35, 0], chest: [0.1, 0.28, 0], armL: [0.6, -0.7, -0.38], elbowL: [0.55, -0.8, -0.2] },
+    },
+    // Heavy overhead chop: both hands up high behind the head, then down the middle.
+    heavy: {
+      w: { armR: [-0.22, 0.6, -0.77], elbowR: [-0.12, 0.95, -0.28], blade: [0, 0.78, -0.63], spine: [-0.2, -0.18, 0], chest: [-0.14, -0.12, 0], armL: [0.24, 0.6, -0.77], elbowL: [0.12, 0.95, -0.28] },
+      s: { armR: [0, -0.45, 0.89], elbowR: [0, -0.55, 0.83], blade: [0, -0.62, 0.78], spine: [0.42, 0.12, 0], chest: [0.22, 0.08, 0], armL: [0.03, -0.5, 0.86], elbowL: [0.02, -0.6, 0.8] },
+    },
+  },
+  axe: {
+    // Light: wide horizontal cut, drawn back on the right, then swept across the front.
+    light: {
+      w: { armR: [-0.9, -0.05, -0.43], elbowR: [-0.8, 0.05, -0.6], blade: [-0.9, 0.2, -0.39], spine: [-0.04, -0.5, 0], chest: [0, -0.3, 0], armL: [0.5, -0.5, 0.7], elbowL: [0.05, 0.15, 0.99] },
+      s: { armR: [0.25, -0.15, 0.96], elbowR: [0.7, -0.2, 0.69], blade: [0.8, -0.15, 0.58], spine: [0.16, 0.45, 0], chest: [0.08, 0.3, 0], armL: [0.65, -0.6, -0.46], elbowL: [0.6, -0.75, -0.25] },
+    },
+    // Heavy: both hands overhead, down the middle.
+    heavy: {
+      w: { armR: [-0.22, 0.62, -0.75], elbowR: [-0.12, 0.95, -0.26], blade: [0, 0.82, -0.57], spine: [-0.24, -0.15, 0], chest: [-0.15, -0.1, 0], armL: [0.22, 0.62, -0.75], elbowL: [0.12, 0.95, -0.26] },
+      s: { armR: [0, -0.42, 0.91], elbowR: [0, -0.52, 0.85], blade: [0, -0.6, 0.8], spine: [0.42, 0.12, 0], chest: [0.24, 0.08, 0], armL: [0, -0.46, 0.89], elbowL: [0, -0.56, 0.83] },
+    },
+  },
+  hammer: {
+    // Light: one-handed overhead-diagonal smash.
+    light: {
+      w: { armR: [-0.32, 0.55, -0.77], elbowR: [-0.22, 0.9, -0.38], blade: [-0.15, 0.75, -0.64], spine: [-0.14, -0.25, 0], chest: [-0.08, -0.18, 0], armL: [0.35, -0.45, 0.82], elbowL: [0.1, 0.2, 0.97] },
+      s: { armR: [0.1, -0.45, 0.89], elbowR: [0.2, -0.6, 0.77], blade: [0.2, -0.62, 0.76], spine: [0.32, 0.28, 0], chest: [0.18, 0.2, 0], armL: [0.55, -0.65, -0.52], elbowL: [0.5, -0.8, -0.32] },
+    },
+    // Heavy: both hands high overhead, full-weight drop.
+    heavy: {
+      w: { armR: [-0.22, 0.62, -0.75], elbowR: [-0.12, 0.96, -0.25], blade: [0, 0.84, -0.54], spine: [-0.28, -0.12, 0], chest: [-0.18, -0.08, 0], armL: [0.22, 0.62, -0.75], elbowL: [0.12, 0.96, -0.25] },
+      s: { armR: [0, -0.4, 0.92], elbowR: [0, -0.48, 0.88], blade: [0, -0.55, 0.84], spine: [0.48, 0.1, 0], chest: [0.28, 0.06, 0], armL: [0, -0.42, 0.9], elbowL: [0, -0.5, 0.87] },
+    },
+  },
+  spear: {
+    // Light: spear held level, cocked at the ribs, then a straight thrust forward.
+    light: {
+      w: { armR: [-0.5, -0.5, -0.7], elbowR: [-0.3, -0.1, 0.95], blade: [0.03, 0.1, 0.99], spine: [-0.05, -0.4, 0], chest: [0, -0.28, 0], armL: [0.35, -0.45, 0.82], elbowL: [0.2, -0.2, 0.96] },
+      s: { armR: [-0.1, -0.02, 0.99], elbowR: [-0.06, -0.02, 0.99], blade: [0, 0.02, 1], spine: [0.2, 0.38, 0], chest: [0.08, 0.28, 0], armL: [0.55, -0.45, -0.7], elbowL: [0.55, -0.65, -0.53] },
+    },
+    // Heavy: longer wind-up, deeper lunge behind the thrust.
+    heavy: {
+      w: { armR: [-0.52, -0.45, -0.72], elbowR: [-0.35, -0.05, 0.93], blade: [0.02, 0.12, 0.99], spine: [-0.12, -0.55, 0], chest: [-0.05, -0.34, 0], armL: [0.35, -0.45, 0.82], elbowL: [0.2, -0.2, 0.96] },
+      s: { armR: [-0.05, 0.04, 0.99], elbowR: [-0.02, 0.03, 1], blade: [0, 0, 1], spine: [0.32, 0.5, 0], chest: [0.12, 0.34, 0], armL: [0.6, -0.4, -0.69], elbowL: [0.6, -0.6, -0.53] },
+    },
+  },
 };
 
+// Guard: shield arm up across the front, weapon held ready.
+const GUARD = { blade: [-0.15, 0.65, 0.74], armR: [-0.5, -0.55, 0.67], elbowR: [-0.2, 0.3, 0.93], armL: [0.25, -0.45, 0.86], elbowL: [-0.3, 0.55, 0.78], spine: [0.06, -0.12, 0], chest: [0.04, -0.08, 0] };
+// Parry: a sharp push of the shield arm.
+const PARRY = { blade: [-0.1, 0.7, 0.71], armR: [-0.5, -0.55, 0.67], elbowR: [-0.2, 0.3, 0.93], armL: [0.05, -0.3, 0.95], elbowL: [-0.1, 0.45, 0.89], spine: [0.02, 0.12, 0], chest: [0, 0.1, 0] };
+// Hit reaction: knocked back and off balance, arms thrown out.
+const HIT = { blade: [-0.6, 0.45, 0.66], armR: [-0.85, -0.35, -0.4], elbowR: [-0.6, 0.1, 0.79], armL: [0.85, -0.35, 0.4], elbowL: [0.7, 0.1, 0.71], spine: [-0.3, 0.12, 0], chest: [-0.26, 0.08, 0], head: [-0.3, 0.2, 0] };
+// Stunned: hunched over, arms hanging, knees slack.
+const STUN = { blade: [-0.3, -0.45, 0.84], armR: [-0.6, -0.75, 0.28], elbowR: [-0.45, -0.85, 0.28], armL: [0.6, -0.75, 0.28], elbowL: [0.45, -0.85, 0.28], spine: [0.36, 0.15, 0], chest: [0.3, 0.1, 0], head: [0.42, -0.1, 0], legR: [-0.08, -0.93, 0.36], kneeR: [-0.05, -0.97, 0.22], legL: [0.08, -0.93, 0.36], kneeL: [0.05, -0.97, 0.22] };
+// Roll tuck: knees up, arms in, head down (scaled by how far into the roll we are).
+const TUCK = { blade: [-0.2, 0.2, 0.96], armR: [-0.35, -0.6, 0.72], elbowR: [0.1, 0.35, 0.93], armL: [0.35, -0.6, 0.72], elbowL: [-0.1, 0.35, 0.93], spine: [0.6, 0, 0], chest: [0.4, 0, 0], head: [0.35, 0, 0], legR: [-0.12, -0.42, 0.9], kneeR: [-0.06, -0.9, -0.43], legL: [0.12, -0.42, 0.9], kneeL: [0.06, -0.9, -0.43] };
+
+const POSE_KEYS = ['spine', 'chest', 'head', 'armR', 'elbowR', 'blade', 'armL', 'elbowL', 'legR', 'kneeR', 'legL', 'kneeL'];
 const _tip = new THREE.Vector3();
 const _base = new THREE.Vector3();
+const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _qModel = new THREE.Quaternion();
+const _qChain = new THREE.Quaternion();
+const _qChain2 = new THREE.Quaternion();
+const _qParent = new THREE.Quaternion();
+const _qGroup = new THREE.Quaternion();
+const _qChest = new THREE.Quaternion();
+const _tgt = new THREE.Vector3();
+const _downR = new THREE.Vector3(-0.64, -0.77, 0);
+const _downL = new THREE.Vector3(0.64, -0.77, 0);
+const _down = new THREE.Vector3(0, -1, 0);
+// Fallback rest direction of the weapon tip (the rig supplies the real one as restDir.blade).
+const _bladeRest = new THREE.Vector3(0, 0.939, 0.343);
 
-// Roll clip. KayKit Character Animations 1.1 has no forward-roll clip: its Dodge_Forward
-// (a low, fast forward lunge) is the closest clip. The tumble itself is done on the rig's
-// roll pivot in PlayerView, so the fighter visibly drops low, rolls over and stands up.
-const ROLL_CLIP = 'Dodge_Forward';
+/** Blend two pose dicts: t = 0 gives a, t = 1 gives b. Missing keys are zero. */
+function mixPose(a, b, t) {
+  const out = {};
+  for (const key of POSE_KEYS) {
+    const pa = a[key] || ZERO;
+    const pb = b[key] || ZERO;
+    out[key] = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t];
+  }
+  return out;
+}
+const ZERO = [0, 0, 0];
+const REST = {};
+
+function scalePose(pose, amp) {
+  const out = {};
+  for (const key of POSE_KEYS) {
+    const p = pose[key];
+    out[key] = p ? [p[0] * amp, p[1] * amp, p[2] * amp] : ZERO;
+  }
+  return out;
+}
 
 export class CharacterAnimator {
   constructor(rig, { trail = null } = {}) {
@@ -52,6 +150,8 @@ export class CharacterAnimator {
     this.animTime = 0;
     this.rootMotion = 0;
     this.lastNow = 0;
+    // Bones turned by the code pose this frame (cleared back to rest at the next one).
+    this._posed = [];
   }
 
   // ---- state machine --------------------------------------------------
@@ -140,10 +240,9 @@ export class CharacterAnimator {
     this.attack = null;
     this.blocking = false;
     this.rootMotion = 0;
-    this._rollKey = '';
+    this.clearPose();
     if (this.trail) this.trail.clear();
     this._forceNextClip();
-    this._playOneShot('Death_A', { timeScale: 1, fade: 0.08, key: 'death' });
     this.rig.weaponGroup.visible = true;
   }
 
@@ -159,11 +258,11 @@ export class CharacterAnimator {
     this.freezeUntil = 0;
     this.rootMotion = 0;
     if (this.trail) this.trail.clear();
+    this.clearPose();
     if (this.mixer) this.mixer.stopAllAction();
     this.current = null;
     this.currentKey = '';
     this.currentName = '';
-    this._rollKey = '';
     this.rig.weaponGroup.visible = true;
     this.rig.setFlash(0);
     this._forceNextClip();
@@ -173,7 +272,7 @@ export class CharacterAnimator {
     this.currentKey = '';
   }
 
-  // ---- clip control ---------------------------------------------------
+  // ---- clip control (locomotion: Idle, Walk, Run) -----------------------
 
   _action(name) {
     const clip = this.clipMap.get(name);
@@ -183,9 +282,7 @@ export class CharacterAnimator {
     return a;
   }
 
-  /**
-   * Switch to a looping clip. Returns the action, or null when the clip is missing.
-   */
+  /** Switch to a looping clip. Returns the action, or null when the clip is missing. */
   _playLoop(name, { timeScale = 1, fade = 0.18, key = null } = {}) {
     if (!this.mixer) return null;
     const k = key || `loop:${name}`;
@@ -214,38 +311,122 @@ export class CharacterAnimator {
     return next;
   }
 
-  /**
-   * Play a one-shot clip. `startAt` is seconds into the clip to jump to.
-   */
-  _playOneShot(name, { timeScale = 1, fade = 0.08, key = null, startAt = 0 } = {}) {
-    if (!this.mixer) return null;
-    const k = key || `once:${name}`;
-    if (k === this.currentKey && this.current) return this.current;
-    const next = this._action(name);
-    if (!next) return null;
-    next.reset();
-    next.enabled = true;
-    next.setLoop(THREE.LoopOnce, 1);
-    next.clampWhenFinished = true;
-    next.setEffectiveTimeScale(timeScale);
-    next.setEffectiveWeight(1);
-    next.play();
-    if (startAt > 0) next.time = Math.min(startAt * timeScale, Math.max(0, next.getClip().duration - 0.01));
-    if (this.current && this.current !== next) {
-      this.current.crossFadeTo(next, fade, false);
-      next.play();
-    } else if (!this.current) {
-      next.fadeIn(fade);
+  // ---- code poses -------------------------------------------------------
+
+  /** Put every bone turned by a code pose back to its rest orientation. */
+  clearPose() {
+    if (!this._posed.length) return;
+    const rest = this.rig.restQuat || {};
+    for (const key of this._posed) {
+      const bone = this.rig.bones?.[key];
+      if (!bone) continue;
+      const q = rest[key];
+      if (q) bone.quaternion.copy(q);
+      else bone.quaternion.identity();
     }
-    this.current = next;
-    this.currentKey = k;
-    this.currentName = name;
-    return next;
+    this._posed.length = 0;
   }
 
-  _clipDuration(name) {
-    const c = this.clipMap.get(name);
-    return c ? c.duration : 0.6;
+  /** True while a code pose is driving the limbs this frame. */
+  get posing() {
+    return this._posed.length > 0;
+  }
+
+  /**
+   * Orient one bone so its model-space orientation is qModel. The parents' current
+   * (already posed) orientation is read from the scene graph, so limb chains compose
+   * like a real skeleton: shoulder -> forearm -> hand. Rest orientations of this rig
+   * are the identity, so a model-space rotation is also the bone's local rotation
+   * when its parents are at rest.
+   */
+  _poseBone(key, qModel) {
+    const bone = this.rig.bones?.[key];
+    if (!bone || !bone.parent) return;
+    bone.parent.updateWorldMatrix(true, false);
+    bone.parent.getWorldQuaternion(_qParent);
+    this.rig.group.getWorldQuaternion(_qGroup);
+    _qParent.premultiply(_qGroup.invert()); // parent orientation in the model's frame
+    bone.quaternion.copy(_qParent.invert()).multiply(qModel);
+    this._posed.push(key);
+  }
+
+  /** Apply a pose dict (spine Euler triples; limb directions) to the rig bones. */
+  _applyPose(pose) {
+    const setEuler = (key, q) => {
+      const a = pose[key];
+      _euler.set(a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0, 'YXZ');
+      return q.setFromEuler(_euler);
+    };
+    // Spine chain: spine -> chest -> head (angles are relative to the parent bone).
+    setEuler('spine', _qChain);
+    this._poseBone('spine', _qChain);
+    setEuler('chest', _qModel);
+    _qChest.copy(_qChain).multiply(_qModel);
+    this._poseBone('chest', _qChest);
+    setEuler('head', _qModel);
+    _qChain2.copy(_qChest).multiply(_qModel);
+    this._poseBone('head', _qChain2);
+    // Limbs: turn each bone from its rest direction to the pose direction.
+    const rest = this.rig.restDir || {};
+    const aim = (key, q, fallback) => {
+      const a = pose[key];
+      const r = rest[key] || fallback;
+      _tgt.set(a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0);
+      if (_tgt.lengthSq() < 1e-6) return q.identity();
+      _tgt.normalize();
+      return q.setFromUnitVectors(r, _tgt);
+    };
+    aim('armR', _qChain, _downR); this._poseBone('upperArmR', _qChain);
+    aim('elbowR', _qChain, _downR); this._poseBone('lowerArmR', _qChain);
+    // The weapon is a child of Hand_R, so turn the hand bone to aim the blade.
+    {
+      const a = pose.blade;
+      _tgt.set(a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0);
+      if (_tgt.lengthSq() < 1e-6) _tgt.copy(_bladeRest);
+      _tgt.normalize();
+      _qChain.setFromUnitVectors(rest.blade || _bladeRest, _tgt);
+      this._poseBone('handR', _qChain);
+    }
+    aim('armL', _qChain, _downL); this._poseBone('upperArmL', _qChain);
+    aim('elbowL', _qChain, _downL); this._poseBone('lowerArmL', _qChain);
+    this._poseBone('handL', _qChain);
+    aim('legR', _qChain, _down); this._poseBone('upperLegR', _qChain);
+    aim('kneeR', _qChain, _down); this._poseBone('lowerLegR', _qChain);
+    aim('legL', _qChain, _down); this._poseBone('upperLegL', _qChain);
+    aim('kneeL', _qChain, _down); this._poseBone('lowerLegL', _qChain);
+  }
+
+  /** Attack pose: windup to the ready pose, fast swing to the strike pose, recover. */
+  _attackPose(atk, atkSec) {
+    const set = (SWINGS[atk.weaponId] || SWINGS.sword)[atk.heavy ? 'heavy' : 'light'];
+    const tm = atk.timing;
+    const wEnd = Math.max(0.02, tm.windup);
+    const aEnd = wEnd + Math.max(0.02, tm.active);
+    const rEnd = Math.max(aEnd + 0.02, tm.total);
+    if (atkSec <= wEnd) return mixPose(REST, set.w, easeOut(clamp(atkSec / wEnd, 0, 1)));
+    if (atkSec <= aEnd) return mixPose(set.w, set.s, easeIn(clamp((atkSec - wEnd) / (aEnd - wEnd), 0, 1)));
+    return mixPose(set.s, REST, easeOut(clamp((atkSec - aEnd) / (rEnd - aEnd), 0, 1)));
+  }
+
+  /** Pick the code pose for the current state, or null when clips drive the body. */
+  _statePose(now, state, atk, atkSec, ctx) {
+    if (ctx.rollK > 0) return scalePose(TUCK, ctx.rollK);
+    if (state === 'attack' && atk) return this._attackPose(atk, atkSec);
+    if (state === 'block') return GUARD;
+    if (state === 'parry') {
+      const t = 320 - Math.max(0, this.parryUntil - now);
+      return scalePose(PARRY, easeOut(clamp(t / 60, 0, 1)));
+    }
+    if (state === 'hit') {
+      const rem = Math.max(0, this.hitUntil - now);
+      const amp = clamp(rem / 110, 0, 1) * (this.hitStrong ? 1.25 : 1);
+      return scalePose(HIT, amp);
+    }
+    if (state === 'stun') {
+      const rem = Math.max(0, this.stunUntil - now);
+      return scalePose(STUN, clamp(rem / 180, 0, 1));
+    }
+    return null;
   }
 
   // ---- per-frame update -----------------------------------------------
@@ -253,15 +434,18 @@ export class CharacterAnimator {
   /**
    * @param {number} dt seconds
    * @param {number} now server-synchronised time in ms
-   * @param {object} ctx { rot, vx, vz, aim, stamina, health, dodging }
+   * @param {object} ctx { rot, vx, vz, aim, stamina, health, dodging, rollK }
    * @returns {number} root motion distance to apply this frame (local player only)
    */
   update(dt, now, ctx = {}) {
     this.lastNow = now;
     this.animTime += dt;
     dt = Math.min(dt, 0.05);
+    if (ctx.rollK === undefined) ctx.rollK = 0;
 
     if (this.dead) {
+      // Dead and ragdolled: the physics bodies drive the bones.
+      this.clearPose();
       if (this.mixer) this.mixer.update(dt);
       this.rootMotion = 0;
       return 0;
@@ -291,8 +475,14 @@ export class CharacterAnimator {
     const frozen = now < this.freezeUntil;
 
     if (this.mixer) {
-      this._updateClips(now, state, atk, atkSecRaw, ctx, effSpeed, localFwd, localRight, run);
+      // Clear last frame's code pose first so the clips can write those bones again.
+      this.clearPose();
+      const pose = this._statePose(now, state, atk, atkSecRaw, ctx);
+      // Keep the locomotion clip running under a code pose so the body still breathes
+      // and steps, then lay the pose over the limb bones.
+      this._clipLocomotion(effSpeed, localFwd, localRight, run);
       this.mixer.update(frozen ? 0 : dt);
+      if (pose && !frozen) this._applyPose(pose);
     } else {
       this._updateFallback(dt, state, atk, atkSecRaw, effSpeed);
     }
@@ -349,73 +539,23 @@ export class CharacterAnimator {
     return (easeInOut(uNow) - easeInOut(uPrev)) * atk.lungeDist;
   }
 
-  _updateClips(now, state, atk, atkSec, ctx, effSpeed, localFwd, localRight, run) {
-    if (state === 'death') return this._playOneShot('Death_A', { timeScale: 1, fade: 0.08, key: 'death' });
-    // A roll cancels the swing/guard, so it takes over as soon as the dodge window is on.
-    if (this._tryRollClip(ctx, now)) return;
-    if (state === 'attack' && atk) return this._clipAttack(atk, atkSec);
-    if (state === 'block') return this._playLoop('Melee_Blocking', { timeScale: 1, fade: 0.1 });
-    if (state === 'parry') return this._clipTimed('Melee_Block_Hit', 0.32, 0.04, `parry:${Math.round(this.parryUntil)}`);
-    if (state === 'hit') {
-      const clip = this.hitStrong ? 'Hit_B' : 'Hit_A';
-      return this._clipTimed(clip, Math.max(0.2, (this.hitUntil - now) / 1000), 0.05, `hit:${this.hitStrong ? 'B' : 'A'}:${Math.round(this.hitUntil)}`);
-    }
-    if (state === 'stun') return this._clipTimed('Hit_B', Math.max(0.25, (this.stunUntil - now) / 1000), 0.08, `stun:${Math.round(this.stunUntil)}`);
-    this._clipLocomotion(effSpeed, localFwd, localRight, run);
-  }
-
-  _clipAttack(atk, atkSec) {
-    const set = ATTACK_CLIPS[atk.weaponId] || ATTACK_CLIPS.sword;
-    const name = atk.heavy ? set.heavy : set.light;
-    const key = `atk:${atk.t0}:${name}`;
-    if (this.currentKey === key) return;
-    const dur = this._clipDuration(name);
-    const ts = dur > 0.05 ? dur / atk.timing.total : 1;
-    // Start part-way in when the server event arrived late, so the visible swing
-    // stays lined up with the active hit window.
-    const startAt = clamp(atkSec, 0, atk.timing.total);
-    this._playOneShot(name, { timeScale: ts, fade: 0.06, key, startAt });
-  }
-
-  /** One-shot clip stretched over a fixed duration (parry, hit, stun). */
-  _clipTimed(name, seconds, fade, key) {
-    const dur = this._clipDuration(name);
-    this._playOneShot(name, { timeScale: dur / seconds, fade, key });
-  }
-
-  /**
-   * Roll: the closest clip (Dodge_Forward) stretched over the 280 ms roll window while
-   * the dodge i-frames are active. One key per roll, so the clip plays once, fast, and
-   * locomotion takes over again the moment the roll ends. Works in every roll direction;
-   * the direction is applied as a body yaw/tumble on the rig's roll pivot in PlayerView.
-   */
-  _tryRollClip(ctx, now) {
-    if (!ctx.dodging) {
-      this._rollKey = '';
-      return false;
-    }
-    if (!this._rollKey) this._rollKey = `roll:${Math.round(now)}`;
-    this._clipTimed(ROLL_CLIP, GAME.dodgeMs / 1000, 0.04, this._rollKey);
-    return true;
-  }
-
-  /** Locomotion blend tree: idle, walk, run, strafe, backpedal. */
+  /** Locomotion blend tree: idle, walk, run, strafe and backpedal use the three clips. */
   _clipLocomotion(effSpeed, localFwd, localRight, run) {
     if (effSpeed < 0.3) {
-      this._playLoop('Idle_A', { timeScale: 1, fade: 0.2 });
+      this._playLoop('Idle', { timeScale: 1, fade: 0.2 });
       return;
     }
     const absF = Math.abs(localFwd);
     const absR = Math.abs(localRight);
     if (absR > absF * 1.15) {
-      const name = localRight > 0 ? 'Running_Strafe_Right' : 'Running_Strafe_Left';
-      this._playLoop(name, { timeScale: clamp(effSpeed / 3.6, 0.55, 1.5), fade: 0.14 });
+      // No strafe clip: the run cycle, slowed, reads as a side step.
+      this._playLoop('Run', { timeScale: clamp(effSpeed / 3.6, 0.4, 0.95), fade: 0.14 });
     } else if (localFwd < -0.25) {
-      this._playLoop('Walking_Backwards', { timeScale: clamp(effSpeed / GAME.walkSpeed, 0.55, 1.5), fade: 0.14 });
+      this._playLoop('Walk', { timeScale: clamp(effSpeed / GAME.walkSpeed, 0.55, 1.3), fade: 0.14 });
     } else if (effSpeed < 3.1) {
-      this._playLoop('Walking_A', { timeScale: clamp(effSpeed / GAME.walkSpeed, 0.6, 1.7), fade: 0.16 });
+      this._playLoop('Walk', { timeScale: clamp(effSpeed / GAME.walkSpeed, 0.6, 1.7), fade: 0.16 });
     } else {
-      this._playLoop('Running_A', { timeScale: clamp((effSpeed / run) * 1.15, 0.7, 1.45), fade: 0.16 });
+      this._playLoop('Run', { timeScale: clamp((effSpeed / run) * 1.15, 0.7, 1.45), fade: 0.16 });
     }
   }
 

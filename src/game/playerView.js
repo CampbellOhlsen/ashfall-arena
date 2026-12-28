@@ -87,7 +87,7 @@ export class PlayerView {
     this.removed = false;
     this.ragdoll = null;
     // Reused per-frame objects (no allocation in update()).
-    this._animCtx = { rot: 0, vx: 0, vz: 0, aim: 0, stamina: 0, health: 0, dodging: false };
+    this._animCtx = { rot: 0, vx: 0, vz: 0, aim: 0, stamina: 0, health: 0, dodging: false, rollK: 0 };
     this._physRec = { id, x: 0, z: 0, active: false };
   }
 
@@ -419,6 +419,14 @@ export class PlayerView {
     ac.stamina = this.stamina;
     ac.health = this.hp;
     ac.dodging = this.isLocal && ctx ? ctx.dodging : this.dodging;
+    // Tuck amount for the roll pose: 0 at the start and end of the 280 ms roll, 1 midway.
+    let rollK = 0;
+    if (this.roll) {
+      const dur = Math.max(1, this.roll.until - this.roll.start);
+      const u = Math.max(0, Math.min(1, (now - this.roll.start) / dur));
+      rollK = Math.sin(Math.PI * u);
+    }
+    ac.rollK = rollK;
     const rootMotion = this.animator.update(dt, now, ac) || 0;
     return rootMotion;
   }

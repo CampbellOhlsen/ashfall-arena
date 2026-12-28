@@ -31,10 +31,10 @@ const close = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != $
 
 // Snapshot of the class table. Update these numbers on purpose when the balance changes.
 const EXPECTED = {
-  duelist: { model: 'Rogue', weapon: 'sword', health: 100, stamina: 110, light: 24, heavy: 36, costLight: 12, costHeavy: 19 },
-  raider: { model: 'Barbarian', weapon: 'axe', health: 106, stamina: 96, light: 32, heavy: 49, costLight: 17, costHeavy: 26 },
-  warden: { model: 'Rogue_Hooded', weapon: 'spear', health: 92, stamina: 100, light: 22, heavy: 33, costLight: 10, costHeavy: 15 },
-  juggernaut: { model: 'Knight', weapon: 'hammer', health: 122, stamina: 86, light: 40, heavy: 60, costLight: 22, costHeavy: 34 },
+  duelist: { model: 'plate-armour-knight', weapon: 'sword', health: 100, stamina: 110, light: 24, heavy: 36, costLight: 12, costHeavy: 19 },
+  raider: { model: 'chain-mail-knight', weapon: 'axe', health: 106, stamina: 96, light: 32, heavy: 49, costLight: 17, costHeavy: 26 },
+  warden: { model: 'great-helm-knight', weapon: 'spear', health: 92, stamina: 100, light: 22, heavy: 33, costLight: 10, costHeavy: 15 },
+  juggernaut: { model: 'black-knight', weapon: 'hammer', health: 122, stamina: 86, light: 40, heavy: 60, costLight: 22, costHeavy: 34 },
 };
 
 test('offers at least four classes and every class is fully defined', () => {
