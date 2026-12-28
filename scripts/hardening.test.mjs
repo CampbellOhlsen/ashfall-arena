@@ -1,10 +1,13 @@
-// Second-pass hardening tests: the movement allowance bucket, the server dodge
-// window, the /presence channel, prototype-key and oversized messages, ragdoll number
-// bounds, name cleanup and the security headers. Real server, real sockets.
+// Hardening tests: the movement allowance bucket, the server dodge window, the
+// /presence channel, prototype-key and oversized messages, ragdoll number bounds, name
+// cleanup, the security headers, the upgrade checks and the lobby class change.
+// Real server, real sockets.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import { WebSocket } from 'ws';
 import { startServer, connect, openPresence, online, health, sleep } from './helpers.mjs';
+import { CLASSES, classMaxHealth, classMaxStamina } from '../src/shared/config.js';
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -394,6 +397,120 @@ test('ragdoll relay: huge or overflowing numbers are rejected, numeric strings a
     const pose = await guest.next('ragdoll', (m) => m.victimId === guestId, 1000);
     assert.equal(pose.settled, true);
     assert.deepEqual(pose.parts, [[1.235, 2, 3, 0, 0, 0, 1]]);
+  } finally {
+    srv.child.kill();
+  }
+});
+
+test('lobby class change: setLoadout swaps class, weapon and vitals; a repeat or an unknown class is harmless', async () => {
+  const srv = await startServer();
+  try {
+    const host = await connect(srv.port, 'Alpha', '', 'duelist');
+    const hw = await host.next('welcome');
+    assert.equal(hw.you.cls, 'duelist');
+    assert.equal(hw.you.weapon, 'sword');
+
+    // Change to the juggernaut in the lobby: class, weapon, health and stamina all follow.
+    host.clear('snapshot');
+    host.send({ type: 'setLoadout', cls: 'juggernaut' });
+    const s1 = await host.next('snapshot', (m) => m.snapshot.players.some((p) => p.id === hw.you.id && p.cls === 'juggernaut'), 1000);
+    const p1 = s1.snapshot.players.find((p) => p.id === hw.you.id);
+    assert.equal(p1.weapon, CLASSES.juggernaut.weapon);
+    assert.equal(p1.hp, classMaxHealth('juggernaut'));
+    assert.equal(p1.st, classMaxStamina('juggernaut'));
+    assert.equal(p1.alive, true);
+    assert.equal(p1.host, true);
+
+    // Picking the class you already have changes nothing (and sends no error).
+    host.clear('error');
+    host.send({ type: 'setLoadout', cls: 'juggernaut' });
+    await sleep(120);
+    assert.equal(host.inbox.filter((m) => m.type === 'error').length, 0);
+    assert.equal(playerIn(host, hw.you.id).cls, 'juggernaut');
+
+    // An unknown or missing class falls back to the default class instead of breaking.
+    host.send({ type: 'setLoadout', cls: 'wizard' });
+    const s2 = await host.next('snapshot', (m) => m.snapshot.players.some((p) => p.id === hw.you.id && p.cls === 'duelist'), 1000);
+    assert.equal(s2.snapshot.players.find((p) => p.id === hw.you.id).weapon, 'sword');
+    host.send({ type: 'setLoadout' });
+    await sleep(120);
+    assert.equal(playerIn(host, hw.you.id).cls, 'duelist');
+
+    // A late guest can pick a class that is free while the host has another one.
+    const guest = await connect(srv.port, 'Bravo', hw.room, 'raider');
+    const gw = await guest.next('welcome');
+    assert.equal(gw.you.cls, 'raider');
+    assert.equal(gw.host, false);
+    assert.equal(gw.snapshot.players.find((p) => p.id === gw.you.id).cls, 'raider');
+    assert.equal(gw.snapshot.players.find((p) => p.id === hw.you.id).cls, 'duelist');
+  } finally {
+    srv.child.kill();
+  }
+});
+
+/** Open a raw TCP connection and perform a WebSocket upgrade with custom headers. */
+function rawUpgrade(port, path, headers) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      const lines = [
+        `GET ${path} HTTP/1.1`,
+        `Host: 127.0.0.1:${port}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Version: 13',
+        ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+        '',
+        '',
+      ];
+      socket.write(lines.join('\r\n'));
+    });
+    let data = '';
+    let closed = false;
+    const finish = () => resolve({ socket, data, closed, status: (data.match(/^HTTP\/1\.1 (\d+)/) || [])[1] || '' });
+    socket.on('data', (chunk) => {
+      data += chunk.toString('latin1');
+    });
+    socket.on('close', () => {
+      closed = true;
+      finish();
+    });
+    socket.on('error', reject);
+    setTimeout(finish, 350);
+  });
+}
+
+test('upgrade guard: a malformed or cross-site Origin is refused, another path is left alone', async () => {
+  const srv = await startServer();
+  try {
+    // Origin that cannot be parsed as a URL: refused, socket closed.
+    const bad = await rawUpgrade(srv.port, '/ws', { Origin: 'http://[bad' });
+    assert.equal(bad.status, '403');
+    assert.equal(bad.closed, true);
+    // A real page on another site cannot open the game socket.
+    const cross = await rawUpgrade(srv.port, '/ws', { Origin: 'https://evil.example' });
+    assert.equal(cross.status, '403');
+    assert.equal(cross.closed, true);
+    const crossPresence = await rawUpgrade(srv.port, '/presence', { Origin: 'https://evil.example' });
+    assert.equal(crossPresence.status, '403');
+    // The same check guards against a bad Origin on the presence channel too.
+    const badPresence = await rawUpgrade(srv.port, '/presence', { Origin: 'http://[bad' });
+    assert.equal(badPresence.status, '403');
+    // Same host with an explicit Origin is accepted, on both channels.
+    const okGame = await rawUpgrade(srv.port, '/ws', { Origin: `http://127.0.0.1:${srv.port}` });
+    assert.equal(okGame.status, '101');
+    // An upgraded socket is counted while it is open, even before it says hello.
+    assert.equal(await online(srv.port), 1);
+    okGame.socket.destroy();
+    await sleep(80);
+    assert.equal(await online(srv.port), 0);
+    // An upgrade request to any other path is ignored: no HTTP answer, socket stays open.
+    const other = await rawUpgrade(srv.port, '/other', { Origin: 'https://evil.example' });
+    assert.equal(other.data, '');
+    assert.equal(other.closed, false);
+    other.socket.destroy();
+    await sleep(100);
+    assert.equal(await online(srv.port), 0);
   } finally {
     srv.child.kill();
   }

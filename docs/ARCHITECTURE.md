@@ -20,6 +20,14 @@ browser (src/main.js)                          server (server.js)
 - **Rooms** live in a `Map<code, room>`. A room holds its players, phase (`lobby`,
   `playing`, `ended`), host and timers. A room is deleted when its last player leaves
   or its host leaves (host leave closes the room for everyone).
+- **Host handover**: when the host's socket drops without a `leave` (crash, network
+  loss), the room stays open, the host role moves to the remaining player with the
+  lowest slot, and the round keeps running. The server only reports the new `hostId`
+  in the snapshot. On the client, `Game.onSnapshot` sees `hostId` change to its own
+  id and calls `_takeOverRagdolls()`: every dead body that is still marked `remote`
+  and not yet settled gets local physics bodies at the pose it is showing
+  (`PlayerView.takeOverRagdoll()`, no extra push), so it keeps falling and the new
+  host relays its poses. Bodies that had already settled keep their last pose.
 - **Tick loop**: one 60 Hz `setInterval`. Each tick, playing rooms regenerate stamina,
   advance swings, resolve hits through `sweepAttack` and respawn dead players;
   snapshots go out at `GAME.snapshotRate` (20 Hz).
@@ -84,6 +92,18 @@ the collision helpers. Change balance here, never in two places.
   changes; nameplates rebuild their CSS transform only when the rounded position moves.
 - Audio keeps a cached list of loaded variations per group, so a hit or a step does
   not build one.
+- Hitboxes are built fresh for every attacker-target check (`makeHitboxes`) and the
+  swing is swept with `sweepAgainstHitboxes`. Measured on the dev machine:
+  `makeHitboxes` costs about 0.29 µs per call and one sweep about 0.14 µs (0.21 µs
+  before the scalar rewrite). Worst case, six attackers against five targets at
+  60 Hz is 1800 calls per second, about 0.25 ms of CPU per second for all sweeps and
+  0.5 ms for all hitbox lists (under 0.1 % of one core). Caching the hitbox list
+  would save almost nothing and add invalidation bugs when a player moves, so the
+  lists stay allocation-free of state and are simply rebuilt.
+- `sweepAgainstHitboxes` picks the best hit in scalar code (rank head > torso > limb,
+  then the smaller `t`): no result array, no copies of every hitbox, no sort.
+  `scripts/sweep.test.mjs` checks it against the collect-and-sort version on 24000
+  seeded sweeps across all four weapons.
 
 ## Tests
 
@@ -94,7 +114,9 @@ the collision helpers. Change balance here, never in two places.
 | `scripts/classes.test.mjs` | class table, selection rules, balance spread, shared rule math |
 | `scripts/flow.test.mjs` | controls and help text, roll values, knights and credits, pause/quit, room leave, online count, menu wiring |
 | `scripts/server.test.mjs` | real server + real WebSocket clients: hits, kill, respawn, block, parry, guard break, dodge, speed limits, protocol edge cases, room full, rate limit, ragdoll relay, Origin check, per-address cap, heartbeat, presence and room leak cycles |
-| `scripts/hardening.test.mjs` | the movement allowance bucket (teleport, burst, legal run), the server dodge window and cooldown, the `/presence` channel (ignored messages, flood, oversized frame, counting), prototype-key and malformed messages, name cleanup, the ragdoll number bounds, HTTP headers and path traversal |
+| `scripts/hardening.test.mjs` | the movement allowance bucket (teleport, burst, legal run), the server dodge window and cooldown, the `/presence` channel (ignored messages, flood, oversized frame, counting), prototype-key and malformed messages, name cleanup, the ragdoll number bounds, HTTP headers and path traversal, the lobby class change, refused `Origin` values (bad URL, other site) and ignored upgrades on other paths |
+| `scripts/match.test.mjs` | a full round played to the score limit (kills, score, winner, not a draw), `NOT_HOST` for a guest rematch request, the rematch reset, and host handover when the host socket drops (new `hostId`, round continues, guest still cannot relay ragdolls, new host's leave closes the room) |
+| `scripts/sweep.test.mjs` | the scalar weapon sweep equals the old collect-and-sort sweep on seeded random sweeps with the real hitboxes and all four weapons, plus zone priority, ties, start-inside, misses and the real hitbox layout |
 | `scripts/helpers.mjs` | shared test utilities (start the server, connect clients, read `/api/online`) |
 
 `node --test --experimental-test-coverage scripts/*.test.mjs` prints line coverage for

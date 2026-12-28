@@ -20,11 +20,24 @@ app); path traversal outside the built folder is refused by the static host.
 
 Browsers may only connect from the same site: an `Origin` header that does not match
 the `Host` is refused with `403` (an `Origin: null` value is refused too). Missing
-`Origin` (tools and tests) is allowed. Each client address may hold at most
-`MAX_SOCKETS_PER_IP` sockets (default 64, counted over both channels); above that the
-upgrade is refused with `429`. The address is the TCP peer address, so behind a
-reverse proxy or tunnel all players share the proxy's address and therefore the one
-cap; keep the default generous there.
+`Origin` (tools and tests) is allowed. An upgrade request to any path other than
+`/ws` or `/presence` is left alone.
+
+Each client address may hold at most `MAX_SOCKETS_PER_IP` sockets (default 64, counted
+over both channels); above that the upgrade is refused with `429`.
+
+- **What the address is:** the TCP peer address of the connection. That is the only
+  value a client cannot fake. `X-Forwarded-For` and similar headers are never read,
+  because any client could send them.
+- **Behind a reverse proxy or tunnel (Render, Pinggy and the like):** every player
+  arrives with the proxy's address, so all players together share one cap. With the
+  default 64 that is at most 64 open tabs on the whole site. `render.yaml` therefore
+  sets `MAX_SOCKETS_PER_IP=512` for the Render service. A public tunnel that sends
+  every client from one address needs the same: start the server with
+  `MAX_SOCKETS_PER_IP=512`. Raise or lower it to match your host.
+- **Direct connections (local network, a VPS without a proxy):** every player has a
+  real address, so the default 64 applies per player and is far above what one
+  browser needs (one game socket plus one presence socket per tab).
 
 Both channels count messages per socket: more than 140 messages in a rolling second
 sends `error` with code `RATE_LIMIT` and closes that socket. A socket that is
@@ -81,7 +94,7 @@ closes the socket.
 | `attackRejected` | `seq`, `reason` | The swing was refused. |
 | `hit` | `attacker, target, cls, weapon, heavy, damage, zone, part, mult, blocked, parried, guardBroken, killed, health, stamina, stunUntil, stunMs, dirX, dirZ, hx, hy, hz, tx, tz, t` | A swing connected. |
 | `parry` | `attacker, defender, t0, stunUntil, x, y, z, dirX, dirZ` | A block inside the 230 ms parry window. |
-| `kill` | `killerId, killerName, victimId, victimName, cls, weapon, heavy, headshot, dirX, dirZ, power, authority, t` | A fighter died. `authority` is the host, who simulates the ragdoll. |
+| `kill` | `killerId, killerName, victimId, victimName, cls, weapon, heavy, headshot, dirX, dirZ, power, authority, t` | A fighter died. `authority` is the host, who simulates the ragdoll. If the host's connection drops mid-round the server hands `hostId` to the next player (lowest slot); that client takes over every body that is still falling and starts relaying it, with no extra message. |
 | `dodge` | `id, dx, dz, t0` | A roll started. |
 | `respawn` | `id, x, z, rot, t` | A dead fighter is back. |
 | `ragdoll` | `victimId, parts, settled` | Bone poses for a dead body. |
@@ -115,4 +128,4 @@ closes the socket.
 | `PORT` | `3000` | `server.js` listen port |
 | `NODE_ENV` | dev | `production` serves `dist/`; anything else uses Vite middleware |
 | `HEARTBEAT_MS` | `30000` | ping/pong sweep interval (tests set it low) |
-| `MAX_SOCKETS_PER_IP` | `64` | per-address socket cap (tests set it low) |
+| `MAX_SOCKETS_PER_IP` | `64` | Socket cap per TCP peer address across `/ws` and `/presence` (`render.yaml` sets `512`, because Render's proxy puts every player on one address; tests set it low) |

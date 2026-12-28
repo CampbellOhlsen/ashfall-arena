@@ -4,6 +4,53 @@ All notable changes to Ashfall Arena. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions use
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] — 2026-12-28
+
+Third quality pass. No balance, hitbox, damage, timing or class value changed; the
+1.1.0 anti-cheat rules and the 1.1.1 hardening are kept as they were.
+
+### Client
+- **Host handover keeps the ragdolls falling.** If the host's connection drops
+  mid-round, the server already moved the host role to the next player; until now
+  the bodies that were still following the old host's poses froze in the air. The
+  new host now builds local physics bodies at the pose it is showing
+  (`PlayerView.takeOverRagdoll()`, no extra push) and relays them, so every screen
+  keeps seeing the body fall. No protocol change; bodies that had already settled
+  keep their last pose. The body-building code is shared with `startRagdoll`
+  (`_ragdollSpec`).
+
+### Shared rules
+- `sweepAgainstHitboxes` picks the best hit (head > torso > limb, then the smaller
+  `t`) in scalar code: no result array, no copy per hit, no sort. Measured 0.21 µs
+  → 0.14 µs per sweep; 24000 seeded sweeps give the same answer as before
+  (`scripts/sweep.test.mjs`).
+- Hitbox lists stay rebuilt per check: `makeHitboxes` measured at 0.29 µs, worst case
+  under 0.1 % of one core, so caching them would not be worth the state bugs.
+- The weapon-level helpers in `config.js` (`attackStamina`, `attackDamage`,
+  `hitStunFor`, `hitStopFor`, `impactPower`, `ragdollKickFor`) are module-private
+  now; every caller uses the class-level functions. The unused `WEAPON_IDS` export
+  is gone. The duplicate ragdoll-kick formula is one function
+  (`ragdollKickForPower`).
+
+### Docs and deployment
+- `docs/API.md` explains the per-address socket cap in full: it counts the TCP peer
+  address (the only value a client cannot spoof), so behind a proxy or tunnel all
+  players share one cap; `render.yaml` now sets `MAX_SOCKETS_PER_IP=512`, and a
+  tunnel needs the same setting.
+- Stale comments fixed: `src/character/rig.js` now names the vinish.dev knights
+  (CC BY 4.0) instead of the old placeholder pack, and `models.js` states the real
+  18-bone skeleton.
+
+### Tests
+- New `scripts/match.test.mjs`: a full round played to the score limit (runs in
+  about 50 s), winner, not a draw, `NOT_HOST` for a guest start, rematch reset, and
+  host handover on a dropped host socket.
+- New `scripts/sweep.test.mjs`: equivalence with the old sweep, zone priority, ties,
+  start-inside, misses and the real hitbox layout.
+- `scripts/hardening.test.mjs`: lobby `setLoadout` (class, weapon, vitals, repeat,
+  unknown class), refused `Origin` (bad URL and another site on both channels), and
+  upgrades to other paths left alone.
+
 ## [1.1.1] — 2026-12-28
 
 Second quality pass. No balance, hitbox, damage, timing or class value changed; the

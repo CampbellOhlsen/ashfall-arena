@@ -1,6 +1,7 @@
-// Character factory. Fighters are real rigged GLB models (KayKit Adventurers 2.0,
-// CC0) loaded once in models.js and cloned per player. If a model cannot be loaded,
-// the factory returns a simple stand-in fighter so the game still runs.
+// Character factory. Fighters are real rigged GLB models (vinish.dev Knights pack,
+// CC BY 4.0, see CREDITS.md) loaded once in models.js and cloned per player. If a
+// model cannot be loaded, the factory returns a simple stand-in fighter so the game
+// still runs.
 import { preloadCharacterModels, buildFighter } from './models.js';
 
 export function createCharacterFactory({ csm = null, weaponMats = null, lite = false } = {}) {

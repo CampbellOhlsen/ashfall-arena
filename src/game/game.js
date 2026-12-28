@@ -156,6 +156,8 @@ export class Game {
     // Reused by onSnapshot so a 20 Hz snapshot allocates no Set or key array.
     this._present = new Set();
     this._gone = [];
+    // Host id from the last snapshot, to notice a host handover mid-round.
+    this.snapshotHostId = null;
   }
 
   async init() {
@@ -601,8 +603,10 @@ export class Game {
     this._syncServerClock(snap);
     const now = this.serverNow();
     const prevPhase = this.phase;
+    const prevHostId = this.snapshotHostId;
     this.phase = snap.phase;
     this.snapshot = snap;
+    this.snapshotHostId = snap.hostId || null;
 
     const present = this._present;
     present.clear();
@@ -622,10 +626,25 @@ export class Game {
     for (const id of this.views.keys()) if (!present.has(id)) gone.push(id);
     for (const id of gone) this._disposeView(id);
 
+    // The old host left mid-round and this client is the new host: take over the
+    // bodies that were still following its poses, so every screen keeps seeing them fall.
+    if (this.snapshotHostId && this.snapshotHostId !== prevHostId && this.snapshotHostId === this.local.id) {
+      this._takeOverRagdolls();
+    }
+
     if (snap.phase !== 'playing' && this.local.blocking) {
       this._stopLocalBlock(false);
     }
     this.hudDirty = true;
+  }
+
+  /** Simulate the dead bodies that are not settled yet locally, then relay their poses. */
+  _takeOverRagdolls() {
+    for (const view of this.views.values()) {
+      const rg = view.ragdoll;
+      if (!rg || rg.mode === 'sim' || rg.settled) continue;
+      if (view.takeOverRagdoll()) this._sendRagdollPose(view, true);
+    }
   }
 
   /** Find the view for a snapshot player, rebuilding it when the class changes. */
@@ -1062,6 +1081,7 @@ export class Game {
     this.forceRespawn = false;
     this.localAttackInfo = null;
     this.serverOffsetInit = false;
+    this.snapshotHostId = null;
   }
 
   // -----------------------------------------------------------------------

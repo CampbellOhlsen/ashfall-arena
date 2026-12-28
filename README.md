@@ -32,7 +32,7 @@ To run the dev server without the full build: `node scripts/fetch-models.mjs && 
 | `PORT` | `3000` | HTTP and WebSocket port |
 | `NODE_ENV` | dev | `production` serves `dist/`; otherwise Vite middleware serves the sources |
 | `HEARTBEAT_MS` | `30000` | Ping/pong sweep interval for dead sockets (tests set it low) |
-| `MAX_SOCKETS_PER_IP` | `64` | Socket cap per client address across `/ws` and `/presence` |
+| `MAX_SOCKETS_PER_IP` | `64` | Socket cap per TCP client address across `/ws` and `/presence` (`render.yaml` sets `512` for Render's proxy; set the same behind a tunnel) |
 
 ## Play online
 
@@ -43,6 +43,10 @@ To run the dev server without the full build: `node scripts/fetch-models.mjs && 
   for a quick game now; it is not the permanent home.
 - **Permanent host: [Render](https://render.com).** The repo has `render.yaml`, so a
   Render web service runs the Node server and its WebSocket at one public URL.
+  Render's proxy sends every player from one client address, so `render.yaml` sets
+  `MAX_SOCKETS_PER_IP=512` (see [docs/API.md](docs/API.md#websocket-channels)). A
+  tunnel (like the Pinggy link above) does the same: start the server with
+  `MAX_SOCKETS_PER_IP=512` when many tabs share the tunnel.
   To create it: open
   <https://render.com/deploy?repo=https://github.com/CampbellOhlsen/ashfall-arena>,
   sign in to Render, and click **Deploy Blueprint**. Render then builds with
@@ -96,7 +100,9 @@ node --test --experimental-test-coverage scripts/*.test.mjs   # with line covera
 | `scripts/classes.test.mjs` | class table, selection rules, balance spread, shared rule math |
 | `scripts/flow.test.mjs` | controls and help text, roll values, knight models and credits, pause/quit flow, room leave, online count, menu wiring |
 | `scripts/server.test.mjs` | real server with real WebSocket clients: hits, kill, respawn, block, parry, guard break, roll i-frames/cooldown, speed limits, protocol edge cases, room full, rate limit, ragdoll relay, Origin check, per-address cap, heartbeat, presence and room leak cycles |
-| `scripts/hardening.test.mjs` | movement allowance bucket (teleport, burst, legal run), server roll window and cooldown, `/presence` channel (ignored messages, flood, oversized frame, counting), prototype-key and malformed messages, name cleanup, ragdoll number bounds, HTTP headers and path traversal |
+| `scripts/hardening.test.mjs` | movement allowance bucket (teleport, burst, legal run), server roll window and cooldown, `/presence` channel (ignored messages, flood, oversized frame, counting), prototype-key and malformed messages, name cleanup, ragdoll number bounds, HTTP headers and path traversal, lobby class change, refused `Origin` values, ignored upgrades on other paths |
+| `scripts/match.test.mjs` | a full match to the score limit (kills, score, winner, rematch and its reset, `NOT_HOST` for a guest) and host handover when the host's socket drops |
+| `scripts/sweep.test.mjs` | the scalar weapon sweep equals the earlier collect-and-sort sweep (24000 seeded sweeps, all four weapons) and zone priority rules |
 | `scripts/perf.test.mjs` | loose budgets for the shared hot paths: hit sweep, movement helpers, occlusion cull |
 
 ## Documentation

@@ -1,7 +1,7 @@
 // Loads the rigged vinish.dev knight models (Knights pack, CC BY 4.0, see CREDITS.md)
 // and fits them to the game's existing hitbox heights. Each knight is one skinned mesh
-// on the same 17-bone humanoid skeleton (Hips, Spine, Chest, Neck, Head, arms, hands,
-// legs, feet) and carries its own Idle, Walk and Run clips. The world-space hitboxes
+// on the same 18-bone humanoid skeleton (root, hips, spine, chest, neck, head, arms,
+// hands, legs, feet) and carries its own Idle, Walk and Run clips. The world-space hitboxes
 // and weapon reach in shared/config.js are NOT changed; the model is only scaled and
 // positioned to match.
 import * as THREE from 'three';

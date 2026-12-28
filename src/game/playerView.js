@@ -478,44 +478,17 @@ export class PlayerView {
     const reduced = !!info.reducedMotion;
     const spread = (0.22 + 0.1 * power) * (reduced ? 0.3 : 1);
     const damping = reduced ? { linear: 0.62, angular: 1.2 } : { linear: 0.34, angular: 0.8 };
-    const rnd = (n) => (Math.random() * 2 - 1) * n;
 
     const defs = [];
     const initPose = new Map();
     const display = new Map();
-    const specBodies = [];
     for (const def of RAGDOLL_LAYOUT) {
       const w = base[def.key];
       initPose.set(def.key, { pos: w.pos.clone(), quat: w.quat.clone() });
       display.set(def.key, { pos: w.pos.clone(), quat: w.quat.clone() });
       defs.push({ key: def.key, bone: this.rig.bones[def.bone] });
-      const shapes = [];
-      for (const sh of def.shapes) {
-        if (sh.atEnd && w.end) {
-          shapes.push({
-            type: sh.type,
-            radius: sh.radius,
-            offset: [w.end.pos.x - w.pos.x, w.end.pos.y - w.pos.y, w.end.pos.z - w.pos.z],
-          });
-        } else {
-          shapes.push(sh);
-        }
-      }
-      specBodies.push({
-        key: def.key,
-        pos: [w.pos.x, w.pos.y, w.pos.z],
-        quat: [w.quat.x, w.quat.y, w.quat.z, w.quat.w],
-        mass: def.mass,
-        shapes,
-        velSpread: [rnd(spread), rnd(spread * 0.4), rnd(spread)],
-        spin: [rnd(kick.spin), rnd(kick.spin * 0.6), rnd(kick.spin)],
-      });
     }
-    const joints = [];
-    for (const [parent, child] of RAGDOLL_JOINTS) {
-      const w = base[child];
-      if (w) joints.push({ parent, child, pivot: [w.pos.x, w.pos.y, w.pos.z] });
-    }
+    const { specBodies, joints } = this._ragdollSpec(base, spread, kick.spin);
 
     this.ragdoll = {
       physics,
@@ -557,6 +530,77 @@ export class PlayerView {
     } else {
       this._applyRagdollWorld(this.ragdoll.initPose);
     }
+    return true;
+  }
+
+  /**
+   * Physics bodies and joints for the ragdoll layout from a set of bone poses
+   * (`base[key] = { pos, quat, end? }`). `spread` and `spin` add the random push of a
+   * fresh kill; the handover path passes 0 for both, so a limp body simply keeps falling.
+   */
+  _ragdollSpec(base, spread, spin) {
+    const rnd = (n) => (Math.random() * 2 - 1) * n;
+    const specBodies = [];
+    for (const def of RAGDOLL_LAYOUT) {
+      const w = base[def.key];
+      const shapes = [];
+      for (const sh of def.shapes) {
+        if (sh.atEnd && w.end) {
+          shapes.push({
+            type: sh.type,
+            radius: sh.radius,
+            offset: [w.end.pos.x - w.pos.x, w.end.pos.y - w.pos.y, w.end.pos.z - w.pos.z],
+          });
+        } else {
+          shapes.push(sh);
+        }
+      }
+      specBodies.push({
+        key: def.key,
+        pos: [w.pos.x, w.pos.y, w.pos.z],
+        quat: [w.quat.x, w.quat.y, w.quat.z, w.quat.w],
+        mass: def.mass,
+        shapes,
+        velSpread: [rnd(spread), rnd(spread * 0.4), rnd(spread)],
+        spin: [rnd(spin), rnd(spin * 0.6), rnd(spin)],
+      });
+    }
+    const joints = [];
+    for (const [parent, child] of RAGDOLL_JOINTS) {
+      const w = base[child];
+      if (w) joints.push({ parent, child, pivot: [w.pos.x, w.pos.y, w.pos.z] });
+    }
+    return { specBodies, joints };
+  }
+
+  /**
+   * Start simulating a body that was following another client's poses (the room host
+   * left mid-round and this client is the new host). The bodies are created at the
+   * pose the client already shows, with no extra push, so the fall carries on from
+   * where the last relayed pose left it. Returns false when there is nothing to take over.
+   */
+  takeOverRagdoll() {
+    const rg = this.ragdoll;
+    if (!rg || rg.mode === 'sim' || rg.settled || !rg.physics) return false;
+    const base = {};
+    for (const def of RAGDOLL_LAYOUT) {
+      const d = rg.display.get(def.key);
+      if (!d) return false;
+      base[def.key] = d;
+    }
+    const { specBodies, joints } = this._ragdollSpec(base, 0, 0);
+    rg.rec = rg.physics.createRagdoll(this.id, {
+      bodies: specBodies,
+      joints,
+      velocity: [0, 0, 0],
+      damping: { linear: 0.34, angular: 0.8 },
+    });
+    rg.mode = 'sim';
+    rg.authority = true;
+    rg.targets = null;
+    rg.gotPose = false;
+    rg.sentSettled = false;
+    rg.lastSentAt = 0;
     return true;
   }
 

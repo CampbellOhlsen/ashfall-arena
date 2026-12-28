@@ -10,3 +10,7 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 22.16.0
+      # Render's proxy makes every player share one client address; the default cap of
+      # 64 sockets would then be shared by all players together. See docs/API.md.
+      - key: MAX_SOCKETS_PER_IP
+        value: '512'

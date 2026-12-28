@@ -36,7 +36,6 @@ export const GAME = {
   stunGraceMs: 160,
 };
 
-export const WEAPON_IDS = ['sword', 'axe', 'hammer', 'spear'];
 export const CLASS_IDS = ['duelist', 'raider', 'warden', 'juggernaut'];
 export const DEFAULT_CLASS_ID = 'duelist';
 
@@ -210,38 +209,40 @@ export function attackTiming(weaponId, heavy = false) {
   return { windup, active, recover, total: windup + active + recover };
 }
 
-export function attackStamina(weaponId, heavy = false) {
+// The weapon-level helpers below feed the class-level ones; they are not exported
+// because every caller works with a class id.
+function attackStamina(weaponId, heavy = false) {
   const w = WEAPONS[weaponId] || WEAPONS.sword;
   return Math.round(w.stamina * (heavy ? GAME.heavyStaminaMult : 1));
 }
 
-export function attackDamage(weaponId, heavy = false) {
+function attackDamage(weaponId, heavy = false) {
   const w = WEAPONS[weaponId] || WEAPONS.sword;
   return Math.round(w.damage * (heavy ? GAME.heavyDamageMult : 1));
 }
 
 // Hit stun applied by the server on a clean hit; heavier weapons hold longer.
-export function hitStunFor(weaponId, heavy = false) {
+function hitStunFor(weaponId, heavy = false) {
   const w = WEAPONS[weaponId] || WEAPONS.sword;
   return Math.round(w.hitStunMs * (heavy ? 1.3 : 1));
 }
 
 // Brief weapon stop on contact (milliseconds), matched to weapon force.
-export function hitStopFor(weaponId, heavy = false, blocked = false) {
+function hitStopFor(weaponId, heavy = false, blocked = false) {
   const w = WEAPONS[weaponId] || WEAPONS.sword;
   return Math.round(w.hitStopMs * (heavy ? 1.35 : 1) * (blocked ? 0.65 : 1));
 }
 
 // Relative impact force: sword light = 4.4, hammer heavy = 12.3.
-export function impactPower(weaponId, heavy = false) {
+function impactPower(weaponId, heavy = false) {
   const w = WEAPONS[weaponId] || WEAPONS.sword;
   return w.knockback * (heavy ? 1.5 : 1);
 }
 
 // Death push for the ragdoll from the killing blow. A light hit only drops the body;
 // a heavy swing throws it. Reduced motion keeps the same fall with less throw and spin.
-export function ragdollKickFor(weaponId, heavy = false, reducedMotion = false) {
-  const p = Math.max(0, impactPower(weaponId, heavy) - 4.4);
+function ragdollKickForPower(power, reducedMotion = false) {
+  const p = Math.max(0, power - 4.4);
   const scale = reducedMotion ? 0.35 : 1;
   return {
     speed: (0.65 + p * 0.52) * scale,
@@ -334,13 +335,7 @@ export function classImpactPower(classId, heavy = false) {
 // Death push for the ragdoll from the killing blow. A light hit only drops the body;
 // a heavy swing throws it. Reduced motion keeps the same fall with less throw and spin.
 export function classRagdollKick(classId, heavy = false, reducedMotion = false) {
-  const p = Math.max(0, classImpactPower(classId, heavy) - 4.4);
-  const scale = reducedMotion ? 0.35 : 1;
-  return {
-    speed: (0.65 + p * 0.52) * scale,
-    up: (0.22 + p * 0.2) * scale,
-    spin: (0.9 + p * 0.35) * scale,
-  };
+  return ragdollKickForPower(classImpactPower(classId, heavy), reducedMotion);
 }
 
 // ---------------------------------------------------------------------------
@@ -461,6 +456,7 @@ export function rightOf(rot, out = null) {
 // ---------------------------------------------------------------------------
 
 const ZONE_MULT = { head: 2.0, torso: 1.0, limb: 0.75 };
+const ZONE_PRIORITY = { head: 3, torso: 2, limb: 1 };
 
 // Attack aim (-1 legs .. +1 head) maps to a tip height above the ground:
 // AIM.centerHeight +/- AIM.heightScale. The camera aim readout uses the same rule.
@@ -547,17 +543,24 @@ function sweepSegmentSphere(ax, ay, az, bx, by, bz, cx, cy, cz, radius) {
 }
 
 // Swept ray (previous tip to current tip) against all hitboxes.
-// Returns the best zone hit, preferring head over torso over limb, or null.
+// Returns the best zone hit (head over torso over limb, then the earlier contact) as a
+// copy of that hitbox with `t`, or null. Scalar selection: no result array, no sort.
 export function sweepAgainstHitboxes(ax, ay, az, bx, by, bz, hitboxes, tipRadius = 0.12) {
-  const hits = [];
-  for (const hb of hitboxes) {
+  let best = null;
+  let bestT = 0;
+  let bestRank = 0;
+  for (let i = 0; i < hitboxes.length; i++) {
+    const hb = hitboxes[i];
     const t = sweepSegmentSphere(ax, ay, az, bx, by, bz, hb.x, hb.y, hb.z, hb.radius + tipRadius);
-    if (t >= 0) hits.push({ ...hb, t });
+    if (t < 0) continue;
+    const rank = ZONE_PRIORITY[hb.zone] || 0;
+    if (best === null || rank > bestRank || (rank === bestRank && t < bestT)) {
+      best = hb;
+      bestT = t;
+      bestRank = rank;
+    }
   }
-  if (!hits.length) return null;
-  const priority = { head: 3, torso: 2, limb: 1 };
-  hits.sort((a, b) => (priority[b.zone] - priority[a.zone]) || (a.t - b.t));
-  return hits[0];
+  return best === null ? null : { ...best, t: bestT };
 }
 
 export function zoneLabel(zone, part) {
