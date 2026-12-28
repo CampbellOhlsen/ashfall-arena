@@ -7,7 +7,7 @@ This project builds small browser games that Campbell plays with friends. Most a
 - Install: `npm install`. Run in dev: `npm run dev` (home page at `http://localhost:3000`).
 - Build: `npm run build`. Start the production server: `npm start`.
 - Deploy: push to GitHub. Render (`render.yaml`, `autoDeploy: true`) runs build `npm install --include=dev && npm run build` and start `npm start`.
-- Live link: none yet. Do not use `https://ashfall-arena.onrender.com`; it serves a different game.
+- Live link: none yet on Render (the service `ashfall-arena-ashen-court` still needs the owner's Deploy Blueprint click; see README "Play online"). A temporary Pinggy tunnel link is in the README. Do not use `https://ashfall-arena.onrender.com`; it serves a different game.
 - Secrets the agent needs: `DISCORD_WEBHOOK_URL` (for Discord posts). The server reads only `PORT` and `NODE_ENV`.
 
 ## Before you finish any task

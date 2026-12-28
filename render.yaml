@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: ashfall-arena
+    name: ashfall-arena-ashen-court
     runtime: node
     plan: free
     buildCommand: npm install --include=dev && npm run build
