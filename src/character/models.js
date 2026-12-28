@@ -23,6 +23,9 @@ const ANIMATION_PACKS = [
 
 const MODEL_URL = (name) => `/models/${name}.glb`;
 
+// Height of the roll pivot above the fighter's feet (metres): roughly the body centre.
+const ROLL_PIVOT_HEIGHT = 0.95;
+
 // Used when the GLB files cannot be loaded: a plain stand-in so the game still runs.
 const FALLBACK_COLORS = { duelist: 0x3f6a4d, raider: 0x9a6a45, warden: 0x3d6252, juggernaut: 0x8c96a3 };
 
@@ -255,16 +258,22 @@ export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false
   const find = (name) => nodes[name] || nodes[name.replace(/\./g, '')] || null;
 
   // The KayKit fighters face +Z natively, which matches the game's character forward.
+  // holder (scaled, feet on y = 0) sits inside a roll pivot at the fighter's body centre,
+  // so the dodge roll can tumble the whole fighter about its middle and keep it low.
   const fit = fitFor(modelName);
+  const rollPivot = new THREE.Group();
+  rollPivot.name = 'character-roll-pivot';
+  rollPivot.position.y = ROLL_PIVOT_HEIGHT;
   const holder = new THREE.Group();
   holder.name = 'character-model';
   holder.scale.setScalar(fit.scale);
-  holder.position.y = fit.y;
+  holder.position.y = fit.y - ROLL_PIVOT_HEIGHT;
   holder.add(model);
+  rollPivot.add(holder);
 
   const group = new THREE.Group();
   group.name = 'character';
-  group.add(holder);
+  group.add(rollPivot);
 
   // Attach our weapon to the right hand slot, using the same local placement as the
   // pack's own one-handed weapons so the blade sits in the hand.
@@ -316,6 +325,9 @@ export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false
     mixer,
     mixerRoot: model,
     ownedGeos,
+    rollPivot,
+    rollHolder: holder,
+    modelScale: fit.scale,
     cls: classId,
     weapon: weaponId,
     fallback: false,
@@ -406,6 +418,11 @@ function makeRig(base) {
     mixer: base.mixer,
     fallback: !!base.fallback,
     fallbackArms: base.fallbackArms || null,
+    // Roll rig: pivot at body centre, holder scaled to fit, plus the fit scale.
+    rollPivot: base.rollPivot || null,
+    rollHolder: base.rollHolder || null,
+    rollPivotBaseY: base.rollPivot ? base.rollPivot.position.y : 0,
+    modelScale: base.modelScale || 1,
     setFlash(v) {
       flashRig(base.mats, v);
     },

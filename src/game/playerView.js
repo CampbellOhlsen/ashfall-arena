@@ -76,6 +76,9 @@ export class PlayerView {
     this.blocking = false;
     this.aim = 0;
     this.dodging = false;
+    // Active dodge roll: { yaw, start, until, dirX, dirZ } on the server-synchronised clock.
+    this.roll = null;
+    this.lastRollStart = -1e9;
     this.initialized = false;
     this.deadHandled = false;
     this.activeAttackSeq = null;
@@ -173,6 +176,84 @@ export class PlayerView {
     }
     if (p.blk) this.animator.setBlocking(true);
     else if (this.animator.blocking && this.animator.state !== 'hit' && this.animator.state !== 'attack') this.animator.setBlocking(false);
+    if (p.dodge && !this.roll && now - this.lastRollStart > GAME.dodgeCooldownMs - 20) {
+      // Fallback when the dodge event was missed: roll along the snapshot velocity, or facing.
+      this.startRoll(p.vx || 0, p.vz || 0, now);
+    }
+  }
+
+  // ---- Dodge roll --------------------------------------------------------
+
+  /**
+   * Start the visible dodge roll. `t0` is on the server-synchronised clock (msg.t0), the same
+   * clock update() receives as `now`, so every client plays the roll at the same time.
+   */
+  startRoll(dx, dz, t0) {
+    if (this.ragdoll || this.animator.dead) return;
+    const l = Math.hypot(dx || 0, dz || 0);
+    const dirX = l > 1e-4 ? dx / l : Math.sin(this.rot);
+    const dirZ = l > 1e-4 ? dz / l : Math.cos(this.rot);
+    const start = Number.isFinite(t0) ? t0 : performance.now();
+    if (start < this.lastRollStart) this.lastRollStart = start - GAME.dodgeCooldownMs; // clock reset
+    this.roll = { yaw: Math.atan2(dirX, dirZ), start, until: start + GAME.dodgeMs, dirX, dirZ };
+    this.lastRollStart = start;
+  }
+
+  /** End the roll and put the rig back into its standing pose. */
+  endRoll() {
+    this.roll = null;
+    const pivot = this.rig.rollPivot;
+    const holder = this.rig.rollHolder;
+    if (pivot) {
+      pivot.rotation.x = 0;
+      pivot.position.y = this.rig.rollPivotBaseY;
+    }
+    if (holder) holder.scale.setScalar(this.rig.modelScale);
+    this.rig.group.rotation.y = this.rot;
+  }
+
+  /**
+   * Roll pose for this frame: the fighter turns to face the roll direction, drops low and
+   * tumbles one full turn forward about its body centre, then comes back up upright facing
+   * the camera again. The tumble is eased over the exact dodge window (280 ms), so the
+   * distance, timing and i-frames of the old dash are unchanged.
+   */
+  _applyRollPose(now) {
+    const pivot = this.rig.rollPivot;
+    const holder = this.rig.rollHolder;
+    const roll = this.roll;
+    if (!roll) {
+      this.rig.group.rotation.y = this.rot;
+      return;
+    }
+    if (!pivot || !holder) {
+      // Plain stand-in fighter without a full rig: nothing to tumble.
+      this.rig.group.rotation.y = this.rot;
+      return;
+    }
+    const dur = Math.max(1, roll.until - roll.start);
+    const t = (now - roll.start) / dur;
+    if (t >= 1) {
+      this.endRoll();
+      return;
+    }
+    const u = t < 0 ? 0 : t > 1 ? 1 : t;
+    // Face the roll direction at once, hold it, then turn back to the camera facing while
+    // standing up in the last 15% of the roll.
+    if (u < 0.85) {
+      this.rig.group.rotation.y = roll.yaw;
+    } else {
+      const k = (u - 0.85) / 0.15;
+      this.rig.group.rotation.y = lerpAngle(roll.yaw, this.rot, k * k * (3 - 2 * k));
+    }
+    // One eased forward somersault about the body centre; the body tucks in and drops low
+    // (never below the floor) while it is upside down, then opens back up.
+    const ease = u * u * (3 - 2 * u);
+    const tuck = Math.sin(Math.PI * u);
+    const crouch = 1 - 0.26 * tuck;
+    pivot.rotation.x = ease * Math.PI * 2;
+    pivot.position.y = this.rig.rollPivotBaseY * crouch;
+    holder.scale.setScalar(this.rig.modelScale * crouch);
   }
 
   /** Attack event from the server (accepted swing). */
@@ -216,6 +297,7 @@ export class PlayerView {
     if (this.deadHandled) return;
     this.deadHandled = true;
     this.flash = Math.max(this.flash, 0.9);
+    this.endRoll();
     this.animator.die();
     this.alive = false;
     this.activeAttackSeq = null;
@@ -223,6 +305,7 @@ export class PlayerView {
 
   revive() {
     this.endRagdoll();
+    this.endRoll();
     this.animator.revive();
     this.deadHandled = false;
     this.alive = true;
@@ -324,7 +407,7 @@ export class PlayerView {
     const canMoveGroup = !this.animator.dead;
     if (canMoveGroup) {
       this.rig.group.position.set(this.x, this.y, this.z);
-      this.rig.group.rotation.y = this.rot;
+      this._applyRollPose(now);
     }
 
     // The animator keeps running while dead so the death clip plays to its last frame.
@@ -360,6 +443,8 @@ export class PlayerView {
   startRagdoll(physics, info = {}) {
     if (this.ragdoll) return true;
     if (!this.rig.bones) return false;
+    // A ragdoll captures the standing skeleton: undo any roll pose first.
+    this.endRoll();
     const base = {};
     for (const def of RAGDOLL_LAYOUT) {
       const world = this._boneWorld(def.bone);
@@ -514,6 +599,7 @@ export class PlayerView {
 
   dispose() {
     this.removed = true;
+    this.roll = null;
     this.endRagdoll();
     this.scene.remove(this.rig.group);
     this.trail.dispose();

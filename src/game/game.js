@@ -723,7 +723,7 @@ export class Game {
     const view = this.views.get(this.local.id);
     if (view) view.onAttackRejected(msg.seq);
     if (this.localAttackInfo && this.localAttackInfo.seq === msg.seq) this.localAttackInfo.cancelled = true;
-    const reasons = { stamina: 'Not enough stamina', stunned: 'You are stunned', blocking: 'Lower your guard first', busy: 'Still recovering', dodging: 'Cannot attack while dodging' };
+    const reasons = { stamina: 'Not enough stamina', stunned: 'You are stunned', blocking: 'Lower your guard first', busy: 'Still recovering', dodging: 'Cannot attack while rolling' };
     if (reasons[msg.reason]) this.ui.toast?.(reasons[msg.reason]);
   }
 
@@ -734,6 +734,9 @@ export class Game {
     view.activeAttackSeq = null;
     const gy = groundHeight(view.x, view.z);
     this.particles.dust(view.x, gy + 0.15, view.z, 7);
+    // The roll starts for every client at the server's t0 with the same direction, so
+    // the local player and all remote players see the same roll at the same place and time.
+    view.startRoll(msg.dx, msg.dz, msg.t0);
     if (msg.id === this.local.id) {
       // Confirmed by server; keep prediction aligned.
       this.local.dodgeActiveUntil = performance.now() + Math.max(0, msg.t0 + GAME.dodgeMs - this.serverNow());
@@ -986,7 +989,11 @@ export class Game {
 
   onNotice(msg) {
     if (msg.event === 'join') this.ui.toast?.(`${msg.name} joined the room`);
-    else if (msg.event === 'leave') this.ui.toast?.(`${msg.name} left the room`);
+    else if (msg.event === 'leave') {
+      // A short notice that the opponent left; the room keeps running for everyone else.
+      const duel = this.views.size <= 2;
+      this.ui.toast?.(duel ? `Opponent left the room (${msg.name} quit)` : `${msg.name} left the room`);
+    }
   }
 
   onError(msg) {
@@ -998,8 +1005,37 @@ export class Game {
     this.ui.disconnected?.(reason || 'Connection lost');
   }
 
+  /**
+   * Drop every piece of local session state when quitting to the main menu: pause overlay,
+   * pending resume timer, held keys, pointer capture, block, roll and knockback. After this
+   * the same page can start a new solo round or room without a reload.
+   */
+  quitSession() {
+    clearTimeout(this._resumeTimer);
+    this._resumeTimer = null;
+    this.paused = false;
+    this.ui.setPaused?.(false);
+    this.keys.clear();
+    this._ignoreUnlock = false;
+    this._stopLocalBlock(false);
+    this._exitPointerLock();
+    this.pointer.seen = false;
+    this.pointer.lastMoveAt = -1e9;
+    const st = this.local;
+    st.dodging = false;
+    st.dodgeActiveUntil = 0;
+    st.dodgeReadyAt = 0;
+    st.dodgeDirX = 0;
+    st.dodgeDirZ = 1;
+    st.blocking = false;
+    st.vx = 0;
+    st.vz = 0;
+  }
+
   clearSession() {
     this.setControlsEnabled(false);
+    clearTimeout(this._resumeTimer);
+    this._resumeTimer = null;
     for (const id of [...this.views.keys()]) this._disposeView(id);
     this.views.clear();
     this.snapshot = null;
@@ -1012,6 +1048,9 @@ export class Game {
     this.local.blocking = false;
     this.local.vx = 0;
     this.local.vz = 0;
+    this.local.dodging = false;
+    this.local.dodgeActiveUntil = 0;
+    this.local.dodgeReadyAt = 0;
     this.local.knockX = 0;
     this.local.knockZ = 0;
     this.local.knockUntil = 0;
@@ -1038,6 +1077,8 @@ export class Game {
     const now = this.serverNow();
     const anim = view.animator;
     if (st.blocking || anim.state === 'block') return;
+    // No attacks during a roll: the roll must finish first (server also rejects these).
+    if (st.dodging || performance.now() < st.dodgeActiveUntil) return;
     if (anim.state === 'attack' && anim.attack && now - anim.attack.t0 < anim.attack.timing.total * 1000) return;
     if (anim.state === 'stun' || anim.state === 'hit' || anim.state === 'parry') return;
 
@@ -1074,6 +1115,7 @@ export class Game {
     if (!view) return;
     const anim = view.animator;
     if (st.blocking) return;
+    if (st.dodging || performance.now() < st.dodgeActiveUntil) return;
     if (anim.state === 'stun' || anim.state === 'hit' || anim.state === 'parry') return;
     if (st.stamina <= 2) return;
     if (this.localAttackInfo && !this.localAttackInfo.resolved) this.localAttackInfo.cancelled = true;
@@ -1134,6 +1176,7 @@ export class Game {
       this.ui.toast?.('Not enough stamina');
       return;
     }
+    // Roll along the move direction, or straight ahead when standing still.
     const dir = this._inputWorldDir();
     let dx = dir.dx;
     let dz = dir.dz;
@@ -1141,17 +1184,21 @@ export class Game {
       dx = Math.sin(st.rot);
       dz = Math.cos(st.rot);
     }
+    // Balance values are the old dash values: 280 ms roll, 10.8 m/s, 420 ms cooldown, 20 stamina.
     st.stamina = Math.max(0, st.stamina - GAME.dodgeStamina);
     st.dodgeActiveUntil = nowPerf + GAME.dodgeMs;
     st.dodgeReadyAt = nowPerf + GAME.dodgeCooldownMs;
     st.dodgeDirX = dx;
     st.dodgeDirZ = dz;
+    st.dodging = true;
     st.vx = dx * GAME.dodgeMoveSpeed;
     st.vz = dz * GAME.dodgeMoveSpeed;
     if (st.blocking) this._stopLocalBlock(false);
     if (this.localAttackInfo && !this.localAttackInfo.resolved) this.localAttackInfo.cancelled = true;
     anim.cancelAttack();
     view.activeAttackSeq = null;
+    // Start the visible roll now (prediction); the server echoes t0 to align every client.
+    view.startRoll(dx, dz, this.serverNow());
     this.particles.dust(st.x, groundHeight(st.x, st.z) + 0.15, st.z, 6);
     this._send({ type: 'dodge', dx, dz });
   }

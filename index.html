@@ -47,7 +47,7 @@
               <span><kbd>Mouse</kbd> Look &amp; aim</span>
               <span><kbd>LMB</kbd> Attack</span>
               <span><kbd>RMB</kbd> Block / Parry</span>
-              <span><kbd>Space</kbd> Dodge</span>
+              <span><kbd>Space</kbd> Roll</span>
               <span><kbd>Shift</kbd>+<kbd>LMB</kbd> Heavy</span>
             </div>
           </div>
@@ -113,7 +113,7 @@
               <span><kbd>LMB</kbd> Attack</span>
               <span><kbd>Shift</kbd>+<kbd>LMB</kbd> Heavy</span>
               <span><kbd>RMB</kbd> Block / Parry</span>
-              <span><kbd>Space</kbd> Dodge</span>
+              <span><kbd>Space</kbd> Roll</span>
               <span><kbd>C</kbd> Cinematic</span>
               <span><kbd>H</kbd> Help</span>
             </div>
@@ -175,7 +175,7 @@
             <span><kbd>LMB</kbd> Attack</span>
             <span><kbd>Shift</kbd>+<kbd>LMB</kbd> Heavy</span>
             <span><kbd>RMB</kbd> Block · tap to parry</span>
-            <span><kbd>Space</kbd> Dodge</span>
+            <span><kbd>Space</kbd> Roll</span>
             <span><kbd>C</kbd> Cinematic</span>
             <span><kbd>Esc</kbd> Release cursor</span>
             <span><kbd>F3</kbd> Stats</span>
@@ -212,8 +212,19 @@
       <section id="pause" class="overlay overlay-center pause-overlay hidden" aria-live="polite">
         <div class="panel pause-panel">
           <div class="eyebrow">PAUSED</div>
-          <h2>Click to resume</h2>
-          <p class="hint">The mouse cursor is free. Click the court to capture it again and keep fighting.</p>
+          <h2>Round paused</h2>
+          <p id="pause-text" class="hint">The mouse cursor is free. Resume to capture it again and keep fighting, or quit to the main menu.</p>
+          <div id="pause-actions" class="pause-actions">
+            <button id="pause-resume" class="btn primary" type="button">Resume</button>
+            <button id="pause-quit" class="btn ghost" type="button">QUIT TO MAIN MENU</button>
+          </div>
+          <div id="pause-confirm" class="pause-confirm hidden">
+            <p id="pause-confirm-text" class="hint">Quit to the main menu? This ends your round and leaves the room.</p>
+            <div class="pause-actions">
+              <button id="pause-quit-yes" class="btn danger" type="button">Yes, quit</button>
+              <button id="pause-quit-no" class="btn secondary" type="button">Cancel</button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -224,14 +235,14 @@
           <h2>Controls</h2>
           <div class="help-grid">
             <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></div><div>Move. Your fighter faces where the camera looks, so A/D strafes.</div>
-            <div><kbd>Mouse</kbd></div><div>The mouse is captured when you enter the arena, so only the view turns and the crosshair stays in the centre. Mouse up aims high (head), mouse down aims low (legs). Press Esc to free the cursor: the game shows a short pause screen. Click it to capture the mouse again.</div>
+            <div><kbd>Mouse</kbd></div><div>The mouse is captured when you enter the arena, so only the view turns and the crosshair stays in the centre. Mouse up aims high (head), mouse down aims low (legs). Press Esc to free the cursor: the game shows a short pause screen. Resume to capture the mouse again, or use QUIT TO MAIN MENU to leave the round and return to the landing screen.</div>
             <div><kbd>LMB</kbd></div><div>Light attack. Damage depends on the body part you hit: head ×2, torso ×1, limbs ×0.75.</div>
             <div><kbd>Shift</kbd>+<kbd>LMB</kbd></div><div>Heavy attack: slower, costs more stamina, deals ×1.5 damage, and steps forward with root motion.</div>
             <div><kbd>RMB</kbd> hold</div><div>Block frontal hits with stamina. Press it just before a hit lands (about 0.23s) to parry and stun the attacker.</div>
-            <div><kbd>Space</kbd></div><div>Dodge in your move direction. Costs stamina and gives brief invulnerability frames.</div>
+            <div><kbd>Space</kbd></div><div>Roll: the fighter drops low and rolls forward in your move direction (or straight ahead when standing still), then stands back up. Costs stamina and gives brief invulnerability frames. You cannot attack during the roll; attacks work again as soon as it ends.</div>
             <div><kbd>C</kbd></div><div>Cinematic camera with depth of field and motion blur. It also turns on by itself when the round ends.</div>
             <div><kbd>F3</kbd></div><div>Show the performance overlay (FPS, frame ms, draw calls, occlusion count).</div>
-            <div><kbd>H</kbd> / <kbd>Esc</kbd></div><div>Open or close this help. Esc also releases a captured mouse cursor and pauses the round for you.</div>
+            <div><kbd>H</kbd> / <kbd>Esc</kbd></div><div>Open or close this help. Esc also releases a captured mouse cursor and pauses the round for you; the pause screen has Resume and QUIT TO MAIN MENU.</div>
           </div>
           <button id="help-close" class="btn secondary" type="button">Close</button>
         </div>

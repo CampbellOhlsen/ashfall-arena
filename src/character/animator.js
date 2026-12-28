@@ -21,6 +21,11 @@ const ATTACK_CLIPS = {
 const _tip = new THREE.Vector3();
 const _base = new THREE.Vector3();
 
+// Roll clip. KayKit Character Animations 1.1 has no forward-roll clip: its Dodge_Forward
+// (a low, fast forward lunge) is the closest clip. The tumble itself is done on the rig's
+// roll pivot in PlayerView, so the fighter visibly drops low, rolls over and stands up.
+const ROLL_CLIP = 'Dodge_Forward';
+
 export class CharacterAnimator {
   constructor(rig, { trail = null } = {}) {
     this.rig = rig;
@@ -135,6 +140,7 @@ export class CharacterAnimator {
     this.attack = null;
     this.blocking = false;
     this.rootMotion = 0;
+    this._rollKey = '';
     if (this.trail) this.trail.clear();
     this._forceNextClip();
     this._playOneShot('Death_A', { timeScale: 1, fade: 0.08, key: 'death' });
@@ -157,6 +163,7 @@ export class CharacterAnimator {
     this.current = null;
     this.currentKey = '';
     this.currentName = '';
+    this._rollKey = '';
     this.rig.weaponGroup.visible = true;
     this.rig.setFlash(0);
     this._forceNextClip();
@@ -344,6 +351,8 @@ export class CharacterAnimator {
 
   _updateClips(now, state, atk, atkSec, ctx, effSpeed, localFwd, localRight, run) {
     if (state === 'death') return this._playOneShot('Death_A', { timeScale: 1, fade: 0.08, key: 'death' });
+    // A roll cancels the swing/guard, so it takes over as soon as the dodge window is on.
+    if (this._tryRollClip(ctx, now)) return;
     if (state === 'attack' && atk) return this._clipAttack(atk, atkSec);
     if (state === 'block') return this._playLoop('Melee_Blocking', { timeScale: 1, fade: 0.1 });
     if (state === 'parry') return this._clipTimed('Melee_Block_Hit', 0.32, 0.04, `parry:${Math.round(this.parryUntil)}`);
@@ -352,7 +361,6 @@ export class CharacterAnimator {
       return this._clipTimed(clip, Math.max(0.2, (this.hitUntil - now) / 1000), 0.05, `hit:${this.hitStrong ? 'B' : 'A'}:${Math.round(this.hitUntil)}`);
     }
     if (state === 'stun') return this._clipTimed('Hit_B', Math.max(0.25, (this.stunUntil - now) / 1000), 0.08, `stun:${Math.round(this.stunUntil)}`);
-    if (this._tryDodgeClip(ctx, effSpeed, localFwd, localRight, now)) return;
     this._clipLocomotion(effSpeed, localFwd, localRight, run);
   }
 
@@ -375,14 +383,19 @@ export class CharacterAnimator {
     this._playOneShot(name, { timeScale: dur / seconds, fade, key });
   }
 
-  /** Dodge: a quick evasive step clip while the dodge window is active. */
-  _tryDodgeClip(ctx, effSpeed, localFwd, localRight, now) {
-    if (!ctx.dodging || effSpeed <= 1.5) return false;
-    let name = 'Dodge_Forward';
-    if (localFwd < -1) name = 'Dodge_Backward';
-    else if (localFwd < 1 && localRight > 0) name = 'Dodge_Right';
-    else if (localFwd < 1 && localRight < 0) name = 'Dodge_Left';
-    this._clipTimed(name, GAME.dodgeMs / 1000, 0.05, `dodge:${name}:${Math.round(now / 120)}`);
+  /**
+   * Roll: the closest clip (Dodge_Forward) stretched over the 280 ms roll window while
+   * the dodge i-frames are active. One key per roll, so the clip plays once, fast, and
+   * locomotion takes over again the moment the roll ends. Works in every roll direction;
+   * the direction is applied as a body yaw/tumble on the rig's roll pivot in PlayerView.
+   */
+  _tryRollClip(ctx, now) {
+    if (!ctx.dodging) {
+      this._rollKey = '';
+      return false;
+    }
+    if (!this._rollKey) this._rollKey = `roll:${Math.round(now)}`;
+    this._clipTimed(ROLL_CLIP, GAME.dodgeMs / 1000, 0.04, this._rollKey);
     return true;
   }
 

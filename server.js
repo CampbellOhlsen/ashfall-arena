@@ -942,7 +942,38 @@ function handleRagdoll(ws, room, p, msg, now) {
   broadcast(room, { type: 'ragdoll', victimId: msg.victimId, parts, settled: !!msg.settled }, p.id);
 }
 
-function handleLeave(ws) {
+/**
+ * Clean room leave from the pause menu or the lobby Leave button.
+ * Guest: the slot is freed, the others get a short "left the room" notice and carry on.
+ * Host: the room closes; every other player gets `roomClosed` and goes back to the landing screen.
+ */
+function handleLeave(ws, room, p) {
+  const now = nowMs();
+  if (room.hostId === p.id) {
+    broadcast(
+      room,
+      {
+        type: 'roomClosed',
+        reason: 'hostLeft',
+        message: 'The host left, so the room was closed. You are back at the main menu.',
+      },
+      p.id,
+    );
+    for (const other of room.players.values()) other.ws.meta = { room: null, playerId: null };
+    room.players.clear();
+    room.hostId = null;
+    rooms.delete(room.code);
+  } else {
+    room.players.delete(p.id);
+    broadcast(room, { type: 'notice', event: 'leave', name: p.name });
+    if (room.players.size) sendSnapshot(room, now);
+    else {
+      room.hostId = null;
+      rooms.delete(room.code);
+    }
+  }
+  ws.meta = { room: null, playerId: null };
+  send(ws, { type: 'left', room: room.code });
   ws.close();
 }
 

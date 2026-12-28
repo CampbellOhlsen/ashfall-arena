@@ -13,11 +13,11 @@ Open `http://localhost:3000`.
 
 - `npm run build` builds the client into `dist/` (also fetches models and audio).
 - `npm start` serves the production build on port 3000.
-- `npm test` runs the class stat and selection tests.
+- `npm test` runs the class stat and selection tests plus the pause-quit, roll and room-leave tests.
 
 ## Play online
 
-- **Live link (temporary tunnel):** <https://vzimx-15-204-65-178.free.pinggy.net/>
+- **Live link (temporary tunnel):** <https://hskoc-15-204-65-178.free.pinggy.net/>
   This is the production build from this repo (`npm run build` + `npm start`), served
   through a free Pinggy HTTPS tunnel. Free Pinggy tunnels last 60 minutes, show a
   one-time "Enter site" page, and stop when the tunnel process ends. Use this link
@@ -47,7 +47,7 @@ Pick one of four classes before the match: Duelist (sword, fast), Raider (axe, h
 - Mouse — look and aim (aim high for the head, low for the legs)
 - `LMB` — light attack; `Shift` + `LMB` — heavy attack
 - `RMB` — block; tap just before a hit lands to parry
-- `Space` — dodge
+- `Space` — roll (same balance as the old dash: 280 ms, 10.8 m/s, 3.0 m, 420 ms cooldown, 20 stamina)
 - `C` — cinematic camera
 - `F3` — performance stats
 - `H` — help

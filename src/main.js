@@ -332,6 +332,11 @@ function startHello(room) {
     if (net !== client) return;
     game.onNotice(msg);
   });
+  client.on('roomClosed', (msg) => {
+    if (net !== client) return;
+    // The host quit: the room is closed for everyone. Back to the landing screen with a clear message.
+    leaveToTitle(msg.message || 'The host left, so the room was closed.', true);
+  });
   client.on('roundStart', (msg) => {
     if (net !== client) return;
     if (helpOpen) setHelp(false);
@@ -382,18 +387,38 @@ function onWelcome(msg) {
   toast(`Room ${currentRoom} joined`);
 }
 
-function leaveToTitle() {
+/**
+ * Return to the landing screen and clean up everything the old session owned.
+ * `tellServer` sends an explicit leave first so the room frees the slot (or closes
+ * when the host leaves) before the socket closes. `notice` is shown on the landing screen.
+ */
+function leaveToTitle(notice = '', tellServer = false) {
   const old = net;
+  const wasInRoom = !!old && joined;
   net = null;
   joined = false;
+  connecting = false;
   currentSnapshot = null;
   currentRoom = null;
   loadoutLocked = false;
-  if (old) old.close();
+  if (old) {
+    if (tellServer && wasInRoom) {
+      old.send({ type: 'leave' });
+      // Let the leave message reach the server, then close the socket. Every handler
+      // on the old client checks `net !== client`, so late messages are ignored.
+      setTimeout(() => old.close(), 80);
+    } else {
+      old.close();
+    }
+  }
   if (game) {
+    game.quitSession();
     game.clearSession();
     game.setNet(null);
   }
+  clearTimeout(hitmarkerTimer);
+  clearTimeout(vignetteTimer);
+  clearTimeout(crosshairTimer);
   try {
     history.replaceState(null, '', location.pathname);
   } catch {
@@ -405,6 +430,8 @@ function leaveToTitle() {
   $('endscreen').classList.add('hidden');
   $('hud').classList.add('hidden');
   $('help').classList.add('hidden');
+  $('pause').classList.add('hidden');
+  $('pause-confirm').classList.add('hidden');
   helpOpen = false;
   $('landing').classList.remove('hidden');
   $('kill-feed').innerHTML = '';
@@ -414,8 +441,16 @@ function leaveToTitle() {
   setConnecting(false);
   updateEnterButton();
   const invite = invitedRoom();
-  setLandingHint(invite ? `You were invited to room ${invite}. Pick a class and join.` : '');
+  setLandingHint(notice || (invite ? `You were invited to room ${invite}. Pick a class and join.` : ''), notice ? 'ok' : '');
+  if (notice) toast(notice);
   syncLoadoutUI();
+}
+
+/** QUIT TO MAIN MENU (confirmed): leave the round and room cleanly, back to the class picker. */
+function quitToMenu() {
+  $('pause-confirm').classList.add('hidden');
+  const inRoom = !!net && joined;
+  leaveToTitle(inRoom ? 'You quit the round and returned to the main menu.' : 'You returned to the main menu.', true);
 }
 
 // ---------------------------------------------------------------------------
@@ -820,6 +855,16 @@ const ui = {
   toast,
   setPaused(show) {
     $('pause').classList.toggle('hidden', !show);
+    // Every time the pause screen opens or closes, start on the first step (no stale confirm).
+    $('pause-confirm').classList.add('hidden');
+    $('pause-actions').classList.remove('hidden');
+    if (show) {
+      const inRoom = !!currentRoom;
+      $('pause-text').textContent = 'The mouse cursor is free. Resume to capture it again and keep fighting, or quit to the main menu.';
+      $('pause-confirm-text').textContent = inRoom
+        ? 'Quit to the main menu? This ends your round and leaves the room. If you are the host, the room closes for everyone.'
+        : 'Quit to the main menu? This ends your round.';
+    }
   },
   setMouseLock(locked) {
     const el = $('mouse-hint');
@@ -1030,20 +1075,35 @@ function bindUiEvents() {
 
   // Lobby and score screen actions.
   $('copy-link-lobby').addEventListener('click', copyInviteLink);
-  $('leave-btn').addEventListener('click', leaveToTitle);
+  $('leave-btn').addEventListener('click', () => leaveToTitle('', true));
   $('start-btn').addEventListener('click', () => {
     if (net && joined) net.send({ type: 'start' });
   });
   $('rematch-btn').addEventListener('click', () => {
     if (net && joined) net.send({ type: 'start' });
   });
-  // Pause overlay (shown when Esc frees the mouse): a click captures the mouse again.
-  $('pause').addEventListener('click', () => game.resume());
+  // Pause overlay (shown when Esc frees the mouse): Resume captures the mouse again;
+  // QUIT TO MAIN MENU asks for confirmation before it leaves the round and room.
+  $('pause').addEventListener('click', (e) => {
+    if (e.target === $('pause')) game.resume();
+  });
+  $('pause-resume').addEventListener('click', () => game.resume());
+  $('pause-quit').addEventListener('click', () => {
+    $('pause-actions').classList.add('hidden');
+    $('pause-confirm').classList.remove('hidden');
+    const no = $('pause-quit-no');
+    if (no) no.focus();
+  });
+  $('pause-quit-no').addEventListener('click', () => {
+    $('pause-confirm').classList.add('hidden');
+    $('pause-actions').classList.remove('hidden');
+  });
+  $('pause-quit-yes').addEventListener('click', () => quitToMenu());
   $('help-close').addEventListener('click', () => setHelp(false));
   $('help').addEventListener('click', (e) => {
     if (e.target === $('help')) setHelp(false);
   });
-  $('reconnect-btn').addEventListener('click', leaveToTitle);
+  $('reconnect-btn').addEventListener('click', () => leaveToTitle());
 
   window.addEventListener('keydown', (e) => {
     const active = document.activeElement;
