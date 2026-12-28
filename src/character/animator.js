@@ -4,17 +4,18 @@
 // exact windup/active/recover window in shared/config.js, so hitboxes, parries and
 // reach stay the same as before.
 import * as THREE from 'three';
-import { GAME, WEAPONS, attackTiming } from '../shared/config.js';
+import { GAME, WEAPONS, classAttackTiming, classRunSpeed } from '../shared/config.js';
 import { GRIP_RADIUS } from '../gfx/weapons.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-// Weapon -> animation clip names from the KayKit Adventurers pack.
+// Weapon -> animation clip names from the KayKit Character Animations pack
+// (Rig_Medium_CombatMelee). Clip timing is stretched over the class attack window.
 const ATTACK_CLIPS = {
-  sword: { light: '1H_Melee_Attack_Slice_Diagonal', heavy: '1H_Melee_Attack_Chop' },
-  axe: { light: '1H_Melee_Attack_Slice_Horizontal', heavy: '2H_Melee_Attack_Chop' },
-  hammer: { light: '2H_Melee_Attack_Chop', heavy: '2H_Melee_Attack_Slice' },
-  spear: { light: '1H_Melee_Attack_Stab', heavy: '2H_Melee_Attack_Stab' },
+  sword: { light: 'Melee_1H_Attack_Slice_Diagonal', heavy: 'Melee_1H_Attack_Chop' },
+  axe: { light: 'Melee_1H_Attack_Slice_Horizontal', heavy: 'Melee_2H_Attack_Chop' },
+  hammer: { light: 'Melee_2H_Attack_Chop', heavy: 'Melee_2H_Attack_Slice' },
+  spear: { light: 'Melee_1H_Attack_Stab', heavy: 'Melee_2H_Attack_Stab' },
 };
 
 const _tip = new THREE.Vector3();
@@ -39,7 +40,9 @@ export class CharacterAnimator {
     this.dead = false;
     this.stunUntil = 0;
     this.hitUntil = 0;
+    this.hitStrong = false;
     this.parryUntil = 0;
+    this.freezeUntil = 0;
 
     this.animTime = 0;
     this.rootMotion = 0;
@@ -52,7 +55,7 @@ export class CharacterAnimator {
     if (this.dead) return;
     const wid = weapon || this.weaponId;
     const w = WEAPONS[wid] || WEAPONS.sword;
-    const tm = timing || attackTiming(wid, heavy);
+    const tm = timing || classAttackTiming(this.rig.cls, heavy);
     this.weaponId = wid;
     this.weaponLen = Math.max(0.3, w.range - GRIP_RADIUS);
     this.attack = {
@@ -90,13 +93,19 @@ export class CharacterAnimator {
     this._forceNextClip();
   }
 
-  hitReact(t0, hitUntil = null) {
+  hitReact(t0, hitUntil = null, strong = false) {
     if (this.dead) return;
     this.attack = null;
     this.blocking = false;
     this.state = 'hit';
+    this.hitStrong = !!strong;
     this.hitUntil = hitUntil != null ? hitUntil : t0 + GAME.hitReactMs;
     this._forceNextClip();
+  }
+
+  /** Hold the current pose for a few milliseconds on impact (weapon stop). */
+  freeze(now, ms) {
+    if (ms > 0) this.freezeUntil = Math.max(this.freezeUntil, now + ms);
   }
 
   parry(now) {
@@ -109,6 +118,9 @@ export class CharacterAnimator {
 
   setStunned(until) {
     if (this.dead) return;
+    // A clean hit reaction already covers its short hit-stun; only switch to the
+    // stunned pose for longer stuns (parry, guard break) or when no reaction plays.
+    if (this.state === 'hit' && until <= this.hitUntil + 220) return;
     this.attack = null;
     this.blocking = false;
     this.stunUntil = Math.max(this.stunUntil, until);
@@ -136,7 +148,9 @@ export class CharacterAnimator {
     this.blocking = false;
     this.stunUntil = 0;
     this.hitUntil = 0;
+    this.hitStrong = false;
     this.parryUntil = 0;
+    this.freezeUntil = 0;
     this.rootMotion = 0;
     if (this.trail) this.trail.clear();
     if (this.mixer) this.mixer.stopAllAction();
@@ -246,18 +260,7 @@ export class CharacterAnimator {
       return 0;
     }
 
-    // Expire timed states.
-    if (this.state === 'attack' && this.attack) {
-      const t = now - this.attack.t0;
-      if (t >= this.attack.timing.total * 1000 + 40) {
-        this.attack = null;
-        this.state = this.blocking ? 'block' : 'idle';
-      }
-    }
-    if (this.state === 'hit' && now >= this.hitUntil) this.state = this.blocking ? 'block' : 'idle';
-    if (this.state === 'stun' && now >= this.stunUntil) this.state = this.blocking ? 'block' : 'idle';
-    if (this.state === 'parry' && now >= this.parryUntil) this.state = this.blocking ? 'block' : 'idle';
-    if (this.state === 'block' && !this.blocking) this.state = 'idle';
+    this._expireTimedStates(now);
 
     const state = this.state;
     const rig = this.rig;
@@ -273,136 +276,137 @@ export class CharacterAnimator {
     const localFwd = vx * fwdX + vz * fwdZ;
     const localRight = vx * rightX + vz * rightZ;
     const effSpeed = Math.hypot(vx, vz);
-    const run = GAME.runSpeed;
+    const run = classRunSpeed(rig.cls);
 
     const isAttack = state === 'attack' && this.attack;
     const atk = isAttack ? this.attack : null;
     const atkSecRaw = atk ? Math.max(0, (now - atk.t0) / 1000) : 0;
+    const frozen = now < this.freezeUntil;
 
     if (this.mixer) {
-      this._updateClips({ now, state, atk, atkSec: atkSecRaw, ctx, effSpeed, localFwd, localRight, run });
-      this.mixer.update(dt);
+      this._updateClips(now, state, atk, atkSecRaw, ctx, effSpeed, localFwd, localRight, run);
+      this.mixer.update(frozen ? 0 : dt);
     } else {
-      this._updateFallback(dt, { state, atk, atkSec: atkSecRaw, ctx, effSpeed, localFwd, localRight, run });
+      this._updateFallback(dt, state, atk, atkSecRaw, effSpeed);
     }
 
-    // Weapon trail samples the real weapon mesh position while the swing is active.
-    if (this.trail) {
-      const trailTime = now / 1000;
-      if (atk) {
-        const tm = atk.timing;
-        const t = atkSecRaw;
-        if (t >= tm.windup - 0.015 && t <= tm.windup + tm.active * 0.98) {
-          rig.group.updateMatrixWorld(true);
-          rig.weaponGroup.localToWorld(_tip.set(0, this.weaponLen, 0));
-          rig.weaponGroup.localToWorld(_base.set(0, Math.min(0.55, this.weaponLen * 0.32), 0));
-          this.trail.addSample(_base.clone(), _tip.clone(), trailTime);
-        }
-      }
-      this.trail.update(trailTime);
-    }
+    if (this.trail) this._updateTrail(rig, atk, atkSecRaw, now);
 
     // Root motion on attacks (unchanged from the original controller).
-    let rm = 0;
-    if (atk && atk.lungeDist > 0.001) {
-      const tm = atk.timing;
-      const ws = tm.windup * 0.55;
-      const we = tm.windup + tm.active * 0.85;
-      const nowS = now / 1000;
-      const prevS = nowS - dt;
-      const easeInOut = (t) => t * t * (3 - 2 * t);
-      const uNow = clamp((nowS - atk.t0 / 1000 - ws) / (we - ws), 0, 1);
-      const uPrev = clamp((prevS - atk.t0 / 1000 - ws) / (we - ws), 0, 1);
-      rm = (easeInOut(uNow) - easeInOut(uPrev)) * atk.lungeDist;
-    }
+    const rm = frozen ? 0 : this._computeRootMotion(atk, dt, now);
     this.rootMotion = rm;
     return rm;
   }
 
-  _updateClips({ now, state, atk, atkSec, ctx, effSpeed, localFwd, localRight, run }) {
-    if (state === 'death') {
-      this._playOneShot('Death_A', { timeScale: 1, fade: 0.08, key: 'death' });
-      return;
-    }
-
-    if (state === 'attack' && atk) {
-      const wid = atk.weaponId;
-      const set = ATTACK_CLIPS[wid] || ATTACK_CLIPS.sword;
-      const name = atk.heavy ? set.heavy : set.light;
-      const key = `atk:${atk.t0}:${name}`;
-      if (this.currentKey !== key) {
-        const dur = this._clipDuration(name);
-        const ts = dur > 0.05 ? dur / atk.timing.total : 1;
-        // Start part-way in when the server event arrived late, so the visible swing
-        // stays lined up with the active hit window.
-        const startAt = clamp(atkSec, 0, atk.timing.total);
-        this._playOneShot(name, { timeScale: ts, fade: 0.06, key, startAt });
+  /** Drop an attack, hit, stun, parry or block state once its timer has run out. */
+  _expireTimedStates(now) {
+    const back = this.blocking ? 'block' : 'idle';
+    if (this.state === 'attack' && this.attack) {
+      const t = now - this.attack.t0;
+      if (t >= this.attack.timing.total * 1000 + 40) {
+        this.attack = null;
+        this.state = back;
       }
-      return;
     }
+    if (this.state === 'hit' && now >= this.hitUntil) this.state = back;
+    if (this.state === 'stun' && now >= this.stunUntil) this.state = back;
+    if (this.state === 'parry' && now >= this.parryUntil) this.state = back;
+    if (this.state === 'block' && !this.blocking) this.state = 'idle';
+  }
 
-    if (state === 'block') {
-      this._playLoop('Blocking', { timeScale: 1, fade: 0.1 });
-      return;
+  /** Weapon trail samples the real weapon mesh position while the swing is active. */
+  _updateTrail(rig, atk, atkSec, now) {
+    const trailTime = now / 1000;
+    if (atk) {
+      const tm = atk.timing;
+      if (atkSec >= tm.windup - 0.015 && atkSec <= tm.windup + tm.active * 0.98) {
+        rig.group.updateMatrixWorld(true);
+        rig.weaponGroup.localToWorld(_tip.set(0, this.weaponLen, 0));
+        rig.weaponGroup.localToWorld(_base.set(0, Math.min(0.55, this.weaponLen * 0.32), 0));
+        this.trail.addSample(_base.x, _base.y, _base.z, _tip.x, _tip.y, _tip.z, trailTime);
+      }
     }
+    this.trail.update(trailTime);
+  }
 
-    if (state === 'parry') {
-      const name = 'Block_Hit';
-      const dur = this._clipDuration(name);
-      this._playOneShot(name, { timeScale: dur / 0.32, fade: 0.04, key: `parry:${Math.round(this.parryUntil)}` });
-      return;
-    }
+  _computeRootMotion(atk, dt, now) {
+    if (!atk || atk.lungeDist <= 0.001) return 0;
+    const tm = atk.timing;
+    const ws = tm.windup * 0.55;
+    const we = tm.windup + tm.active * 0.85;
+    const nowS = now / 1000;
+    const prevS = nowS - dt;
+    const easeInOut = (t) => t * t * (3 - 2 * t);
+    const uNow = clamp((nowS - atk.t0 / 1000 - ws) / (we - ws), 0, 1);
+    const uPrev = clamp((prevS - atk.t0 / 1000 - ws) / (we - ws), 0, 1);
+    return (easeInOut(uNow) - easeInOut(uPrev)) * atk.lungeDist;
+  }
 
+  _updateClips(now, state, atk, atkSec, ctx, effSpeed, localFwd, localRight, run) {
+    if (state === 'death') return this._playOneShot('Death_A', { timeScale: 1, fade: 0.08, key: 'death' });
+    if (state === 'attack' && atk) return this._clipAttack(atk, atkSec);
+    if (state === 'block') return this._playLoop('Melee_Blocking', { timeScale: 1, fade: 0.1 });
+    if (state === 'parry') return this._clipTimed('Melee_Block_Hit', 0.32, 0.04, `parry:${Math.round(this.parryUntil)}`);
     if (state === 'hit') {
-      const name = 'Hit_A';
-      const dur = this._clipDuration(name);
-      this._playOneShot(name, { timeScale: dur / Math.max(0.2, GAME.hitReactMs / 1000), fade: 0.05, key: `hit:${Math.round(this.hitUntil)}` });
-      return;
+      const clip = this.hitStrong ? 'Hit_B' : 'Hit_A';
+      return this._clipTimed(clip, Math.max(0.2, (this.hitUntil - now) / 1000), 0.05, `hit:${this.hitStrong ? 'B' : 'A'}:${Math.round(this.hitUntil)}`);
     }
+    if (state === 'stun') return this._clipTimed('Hit_B', Math.max(0.25, (this.stunUntil - now) / 1000), 0.08, `stun:${Math.round(this.stunUntil)}`);
+    if (this._tryDodgeClip(ctx, effSpeed, localFwd, localRight, now)) return;
+    this._clipLocomotion(effSpeed, localFwd, localRight, run);
+  }
 
-    if (state === 'stun') {
-      const name = 'Hit_B';
-      const dur = this._clipDuration(name);
-      const remain = Math.max(0.25, (this.stunUntil - now) / 1000);
-      this._playOneShot(name, { timeScale: dur / remain, fade: 0.08, key: `stun:${Math.round(this.stunUntil)}` });
-      return;
-    }
+  _clipAttack(atk, atkSec) {
+    const set = ATTACK_CLIPS[atk.weaponId] || ATTACK_CLIPS.sword;
+    const name = atk.heavy ? set.heavy : set.light;
+    const key = `atk:${atk.t0}:${name}`;
+    if (this.currentKey === key) return;
+    const dur = this._clipDuration(name);
+    const ts = dur > 0.05 ? dur / atk.timing.total : 1;
+    // Start part-way in when the server event arrived late, so the visible swing
+    // stays lined up with the active hit window.
+    const startAt = clamp(atkSec, 0, atk.timing.total);
+    this._playOneShot(name, { timeScale: ts, fade: 0.06, key, startAt });
+  }
 
-    // Dodge: a quick evasive step clip while the dodge window is active.
-    if (ctx.dodging && effSpeed > 1.5) {
-      let name = 'Dodge_Forward';
-      if (localFwd < -1) name = 'Dodge_Backward';
-      else if (localFwd < 1 && localRight > 0) name = 'Dodge_Right';
-      else if (localFwd < 1 && localRight < 0) name = 'Dodge_Left';
-      const dur = this._clipDuration(name);
-      this._playOneShot(name, { timeScale: dur / (GAME.dodgeMs / 1000), fade: 0.05, key: `dodge:${name}:${Math.round(now / 120)}` });
-      return;
-    }
+  /** One-shot clip stretched over a fixed duration (parry, hit, stun). */
+  _clipTimed(name, seconds, fade, key) {
+    const dur = this._clipDuration(name);
+    this._playOneShot(name, { timeScale: dur / seconds, fade, key });
+  }
 
-    // Locomotion blend tree: idle, walk, run, strafe, backpedal.
+  /** Dodge: a quick evasive step clip while the dodge window is active. */
+  _tryDodgeClip(ctx, effSpeed, localFwd, localRight, now) {
+    if (!ctx.dodging || effSpeed <= 1.5) return false;
+    let name = 'Dodge_Forward';
+    if (localFwd < -1) name = 'Dodge_Backward';
+    else if (localFwd < 1 && localRight > 0) name = 'Dodge_Right';
+    else if (localFwd < 1 && localRight < 0) name = 'Dodge_Left';
+    this._clipTimed(name, GAME.dodgeMs / 1000, 0.05, `dodge:${name}:${Math.round(now / 120)}`);
+    return true;
+  }
+
+  /** Locomotion blend tree: idle, walk, run, strafe, backpedal. */
+  _clipLocomotion(effSpeed, localFwd, localRight, run) {
     if (effSpeed < 0.3) {
-      this._playLoop('Idle', { timeScale: 1, fade: 0.2 });
+      this._playLoop('Idle_A', { timeScale: 1, fade: 0.2 });
       return;
     }
     const absF = Math.abs(localFwd);
     const absR = Math.abs(localRight);
     if (absR > absF * 1.15) {
       const name = localRight > 0 ? 'Running_Strafe_Right' : 'Running_Strafe_Left';
-      const ts = clamp(effSpeed / 3.6, 0.55, 1.5);
-      this._playLoop(name, { timeScale: ts, fade: 0.14 });
+      this._playLoop(name, { timeScale: clamp(effSpeed / 3.6, 0.55, 1.5), fade: 0.14 });
     } else if (localFwd < -0.25) {
-      const ts = clamp(effSpeed / GAME.walkSpeed, 0.55, 1.5);
-      this._playLoop('Walking_Backwards', { timeScale: ts, fade: 0.14 });
+      this._playLoop('Walking_Backwards', { timeScale: clamp(effSpeed / GAME.walkSpeed, 0.55, 1.5), fade: 0.14 });
     } else if (effSpeed < 3.1) {
-      const ts = clamp(effSpeed / GAME.walkSpeed, 0.6, 1.7);
-      this._playLoop('Walking_A', { timeScale: ts, fade: 0.16 });
+      this._playLoop('Walking_A', { timeScale: clamp(effSpeed / GAME.walkSpeed, 0.6, 1.7), fade: 0.16 });
     } else {
-      const ts = clamp((effSpeed / run) * 1.15, 0.7, 1.45);
-      this._playLoop('Running_A', { timeScale: ts, fade: 0.16 });
+      this._playLoop('Running_A', { timeScale: clamp((effSpeed / run) * 1.15, 0.7, 1.45), fade: 0.16 });
     }
   }
 
-  _updateFallback(dt, { state, atk, atkSec, ctx, effSpeed, localFwd, localRight, run }) {
+  _updateFallback(dt, state, atk, atkSec, effSpeed) {
     const arms = this.rig.fallbackArms;
     if (!arms) return;
     const armR = arms.armR;

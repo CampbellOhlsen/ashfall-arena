@@ -30,10 +30,15 @@ export const GAME = {
   attackMoveMult: 0.6,
   heavyMoveMult: 0.35,
   turnLerpRemote: 14,
+  // Local dodge burst speed; the server allows a little more in its state cap.
+  dodgeMoveSpeed: 10.8,
+  // Small grace window added to stun timers so a late snapshot cannot cut a stun short.
+  stunGraceMs: 160,
 };
 
 export const WEAPON_IDS = ['sword', 'axe', 'hammer', 'spear'];
-export const ARMOR_IDS = ['vanguard', 'sentinel', 'ironclad'];
+export const CLASS_IDS = ['duelist', 'raider', 'warden', 'juggernaut'];
+export const DEFAULT_CLASS_ID = 'duelist';
 
 export const WEAPONS = {
   sword: {
@@ -51,6 +56,8 @@ export const WEAPONS = {
     lunge: 0.0,
     heavyLunge: 0.55,
     knockback: 4.4,
+    hitStunMs: 300,
+    hitStopMs: 42,
     trail: 0x9fe8ff,
   },
   axe: {
@@ -68,6 +75,8 @@ export const WEAPONS = {
     lunge: 0.28,
     heavyLunge: 0.82,
     knockback: 5.8,
+    hitStunMs: 370,
+    hitStopMs: 58,
     trail: 0xffc36b,
   },
   hammer: {
@@ -85,6 +94,8 @@ export const WEAPONS = {
     lunge: 0.38,
     heavyLunge: 1.0,
     knockback: 8.2,
+    hitStunMs: 470,
+    hitStopMs: 86,
     trail: 0xff9657,
   },
   spear: {
@@ -102,40 +113,89 @@ export const WEAPONS = {
     lunge: 0.22,
     heavyLunge: 0.68,
     knockback: 4.8,
+    hitStunMs: 280,
+    hitStopMs: 36,
     trail: 0xc6ffd0,
   },
 };
 
-export const ARMORS = {
-  vanguard: {
-    id: 'vanguard',
-    name: 'Vanguard',
-    tagline: 'Light leather and cloth',
-    armorRating: 1,
-    trim: 0x8a6a45,
-    secondary: 0x3b3128,
-    metal: 0.35,
-    rough: 0.62,
+// Fighter classes. Each class owns one rigged model (see CREDITS.md), one weapon and
+// its own stat block, so the pick changes both the look and how the fighter plays.
+// Weapon reach, arc and lunge stay in WEAPONS; the class scales damage, timing,
+// stamina, speed, toughness and hit force a little around that weapon.
+// Models: Rogue, Barbarian, Rogue_Hooded and Knight from KayKit Adventurers 2.0 (CC0).
+export const CLASSES = {
+  duelist: {
+    id: 'duelist',
+    name: 'Duelist',
+    model: 'Rogue',
+    weapon: 'sword',
+    tagline: 'Quick blade, light feet',
+    health: 100,
+    stamina: 110,
+    speedMult: 1.08,
+    damageMult: 1.0,
+    defenseMult: 1.0,
+    timingMult: 0.92,
+    staminaCostMult: 1.0,
+    regenMult: 1.15,
+    impactMult: 1.0,
+    hitStunMult: 1.0,
+    hitStopMult: 1.0,
   },
-  sentinel: {
-    id: 'sentinel',
-    name: 'Sentinel',
-    tagline: 'Balanced plate',
-    armorRating: 2,
-    trim: 0xa9b2bd,
-    secondary: 0x3c4652,
-    metal: 0.9,
-    rough: 0.38,
+  raider: {
+    id: 'raider',
+    name: 'Raider',
+    model: 'Barbarian',
+    weapon: 'axe',
+    tagline: 'Wide cuts, strong arms',
+    health: 106,
+    stamina: 96,
+    speedMult: 0.99,
+    damageMult: 1.04,
+    defenseMult: 1.0,
+    timingMult: 1.03,
+    staminaCostMult: 1.0,
+    regenMult: 0.95,
+    impactMult: 1.06,
+    hitStunMult: 1.05,
+    hitStopMult: 1.0,
   },
-  ironclad: {
-    id: 'ironclad',
-    name: 'Ironclad',
-    tagline: 'Heavy blackened steel',
-    armorRating: 3,
-    trim: 0x5c626d,
-    secondary: 0x262a31,
-    metal: 0.95,
-    rough: 0.46,
+  warden: {
+    id: 'warden',
+    name: 'Warden',
+    model: 'Rogue_Hooded',
+    weapon: 'spear',
+    tagline: 'Long reach, swift thrusts',
+    health: 92,
+    stamina: 100,
+    speedMult: 1.03,
+    damageMult: 1.0,
+    defenseMult: 1.0,
+    timingMult: 0.95,
+    staminaCostMult: 0.9,
+    regenMult: 1.08,
+    impactMult: 1.0,
+    hitStunMult: 0.95,
+    hitStopMult: 1.0,
+  },
+  juggernaut: {
+    id: 'juggernaut',
+    name: 'Juggernaut',
+    model: 'Knight',
+    weapon: 'hammer',
+    tagline: 'Slow, crushing, hard to kill',
+    health: 122,
+    stamina: 86,
+    speedMult: 0.9,
+    damageMult: 1.06,
+    defenseMult: 0.88,
+    timingMult: 1.06,
+    staminaCostMult: 1.0,
+    regenMult: 0.9,
+    impactMult: 1.1,
+    hitStunMult: 1.1,
+    hitStopMult: 1.12,
   },
 };
 
@@ -159,6 +219,129 @@ export function attackDamage(weaponId, heavy = false) {
   return Math.round(w.damage * (heavy ? GAME.heavyDamageMult : 1));
 }
 
+// Hit stun applied by the server on a clean hit; heavier weapons hold longer.
+export function hitStunFor(weaponId, heavy = false) {
+  const w = WEAPONS[weaponId] || WEAPONS.sword;
+  return Math.round(w.hitStunMs * (heavy ? 1.3 : 1));
+}
+
+// Brief weapon stop on contact (milliseconds), matched to weapon force.
+export function hitStopFor(weaponId, heavy = false, blocked = false) {
+  const w = WEAPONS[weaponId] || WEAPONS.sword;
+  return Math.round(w.hitStopMs * (heavy ? 1.35 : 1) * (blocked ? 0.65 : 1));
+}
+
+// Relative impact force: sword light = 4.4, hammer heavy = 12.3.
+export function impactPower(weaponId, heavy = false) {
+  const w = WEAPONS[weaponId] || WEAPONS.sword;
+  return w.knockback * (heavy ? 1.5 : 1);
+}
+
+// Death push for the ragdoll from the killing blow. A light hit only drops the body;
+// a heavy swing throws it. Reduced motion keeps the same fall with less throw and spin.
+export function ragdollKickFor(weaponId, heavy = false, reducedMotion = false) {
+  const p = Math.max(0, impactPower(weaponId, heavy) - 4.4);
+  const scale = reducedMotion ? 0.35 : 1;
+  return {
+    speed: (0.65 + p * 0.52) * scale,
+    up: (0.22 + p * 0.2) * scale,
+    spin: (0.9 + p * 0.35) * scale,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Class stats and selection rules
+// ---------------------------------------------------------------------------
+
+/** True only for a real class id. Blocks prototype keys such as "constructor". */
+export function isClassId(raw) {
+  return typeof raw === 'string' && Object.hasOwn(CLASSES, raw);
+}
+
+/** Server-side selection rule: an unknown or missing class falls back to the duelist. */
+export function pickClassId(raw) {
+  return isClassId(raw) ? raw : DEFAULT_CLASS_ID;
+}
+
+export function getClass(classId) {
+  return CLASSES[pickClassId(classId)];
+}
+
+/** Class stays the same for the whole match: change is allowed only outside play. */
+export function canChangeClass(phase) {
+  return phase !== 'playing';
+}
+
+export function classMaxHealth(classId) {
+  return getClass(classId).health;
+}
+
+export function classMaxStamina(classId) {
+  return getClass(classId).stamina;
+}
+
+export function classRunSpeed(classId) {
+  return GAME.runSpeed * getClass(classId).speedMult;
+}
+
+export function classStaminaRegen(classId) {
+  return GAME.baseStaminaRegen * getClass(classId).regenMult;
+}
+
+/** Attack timings in seconds for the class weapon, scaled by the class timing. */
+export function classAttackTiming(classId, heavy = false) {
+  const c = getClass(classId);
+  const t = attackTiming(c.weapon, heavy);
+  const m = c.timingMult;
+  return { windup: t.windup * m, active: t.active * m, recover: t.recover * m, total: t.total * m };
+}
+
+export function classAttackStamina(classId, heavy = false) {
+  const c = getClass(classId);
+  return Math.round(attackStamina(c.weapon, heavy) * c.staminaCostMult);
+}
+
+export function classAttackDamage(classId, heavy = false) {
+  const c = getClass(classId);
+  return Math.round(attackDamage(c.weapon, heavy) * c.damageMult);
+}
+
+/** Incoming damage after the class guard (rounded, never below 1). */
+export function classDamageTaken(classId, damage) {
+  const c = getClass(classId);
+  return Math.max(1, Math.round(damage * c.defenseMult));
+}
+
+// Hit stun applied by the server on a clean hit; heavier classes hold longer.
+export function classHitStun(classId, heavy = false) {
+  const c = getClass(classId);
+  return Math.round(hitStunFor(c.weapon, heavy) * c.hitStunMult);
+}
+
+// Brief weapon stop on contact (milliseconds), matched to class force.
+export function classHitStop(classId, heavy = false, blocked = false) {
+  const c = getClass(classId);
+  return Math.round(hitStopFor(c.weapon, heavy, blocked) * c.hitStopMult);
+}
+
+// Relative impact force: duelist light = 4.4, juggernaut heavy about 13.5.
+export function classImpactPower(classId, heavy = false) {
+  const c = getClass(classId);
+  return impactPower(c.weapon, heavy) * c.impactMult;
+}
+
+// Death push for the ragdoll from the killing blow. A light hit only drops the body;
+// a heavy swing throws it. Reduced motion keeps the same fall with less throw and spin.
+export function classRagdollKick(classId, heavy = false, reducedMotion = false) {
+  const p = Math.max(0, classImpactPower(classId, heavy) - 4.4);
+  const scale = reducedMotion ? 0.35 : 1;
+  return {
+    speed: (0.65 + p * 0.52) * scale,
+    up: (0.22 + p * 0.2) * scale,
+    spin: (0.9 + p * 0.35) * scale,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Arena layout and height function
 // ---------------------------------------------------------------------------
@@ -171,7 +354,7 @@ export const ARENA = {
   dais: { topRadius: 3.2, stepRadius: 3.62, topHeight: 0.3, stepHeight: 0.15 },
 };
 
-function smoothstep(a, b, x) {
+export function smoothstep(a, b, x) {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 }
@@ -207,7 +390,7 @@ export const PILLARS = PILLAR_ANGLES.map((deg, i) => {
     z: Math.cos(a) * PILLAR_RADII[i],
     r: 0.82,
     height: PILLAR_HEIGHTS[i],
-    broken: i % 2 === 1 || i === 5,
+    broken: i % 2 === 1,
     angle: a,
     torch: [0, 1, 2, 4, 6, 7].includes(i),
     torchHeight: 2.35 + (i % 3) * 0.08,
@@ -221,16 +404,9 @@ export const SPAWNS = Array.from({ length: 6 }, (_, i) => {
   return { x, z, rot: Math.atan2(-x, -z) };
 });
 
-export function clampToArena(x, z, margin = 0) {
-  const r = Math.hypot(x, z);
-  const max = ARENA.radius - margin;
-  if (r <= max) return { x, z };
-  const s = max / r;
-  return { x: x * s, z: z * s };
-}
-
 // Push a circle (player) out of the solid pillars. Returns adjusted x,z.
-export function resolvePlayerCollisions(x, z, radius = ARENA.playerRadius) {
+// `out` is optional: pass a reusable { x, z } object to avoid per-frame allocation.
+export function resolvePlayerCollisions(x, z, radius = ARENA.playerRadius, out = null) {
   let px = x;
   let pz = z;
   for (const p of PILLARS) {
@@ -244,16 +420,38 @@ export function resolvePlayerCollisions(x, z, radius = ARENA.playerRadius) {
       pz = p.z + (dz / d) * minD;
     }
   }
-  const c = clampToArena(px, pz, 0.4);
-  return { x: c.x, z: c.z };
+  // Clamp to the arena edge (ARENA.radius - 0.4) without a temporary object.
+  const r = Math.hypot(px, pz);
+  const max = ARENA.radius - 0.4;
+  if (r > max) {
+    const s = max / r;
+    px *= s;
+    pz *= s;
+  }
+  if (out) {
+    out.x = px;
+    out.z = pz;
+    return out;
+  }
+  return { x: px, z: pz };
 }
 
 // forward for a yaw rotation: local +Z rotated around +Y
-export function forwardOf(rot) {
+export function forwardOf(rot, out = null) {
+  if (out) {
+    out.x = Math.sin(rot);
+    out.z = Math.cos(rot);
+    return out;
+  }
   return { x: Math.sin(rot), z: Math.cos(rot) };
 }
 
-export function rightOf(rot) {
+export function rightOf(rot, out = null) {
+  if (out) {
+    out.x = Math.cos(rot);
+    out.z = -Math.sin(rot);
+    return out;
+  }
   return { x: Math.cos(rot), z: -Math.sin(rot) };
 }
 
@@ -261,7 +459,11 @@ export function rightOf(rot) {
 // Hitboxes and tip sweep
 // ---------------------------------------------------------------------------
 
-export const ZONE_MULT = { head: 2.0, torso: 1.0, limb: 0.75 };
+const ZONE_MULT = { head: 2.0, torso: 1.0, limb: 0.75 };
+
+// Attack aim (-1 legs .. +1 head) maps to a tip height above the ground:
+// AIM.centerHeight +/- AIM.heightScale. The camera aim readout uses the same rule.
+export const AIM = { centerHeight: 1.2, heightScale: 0.62 };
 
 // Hitboxes are spheres in world space. A player has six of them.
 export function makeHitboxes(x, z, rot) {
@@ -282,7 +484,7 @@ export function makeHitboxes(x, z, rot) {
 export function tipAt(x, z, rot, aim, weaponId, p, heavy = false) {
   const w = WEAPONS[weaponId] || WEAPONS.sword;
   const r = Math.max(0, Math.min(1, p));
-  const y = groundHeight(x, z) + 1.2 + aim * 0.62 + Math.sin(r * Math.PI) * 0.05;
+  const y = groundHeight(x, z) + AIM.centerHeight + aim * AIM.heightScale + Math.sin(r * Math.PI) * 0.05;
   if (w.arc < 1) {
     // Spear: a straight thrust with a small lateral sweep.
     const fx = Math.sin(rot) * w.range;
@@ -321,7 +523,7 @@ export function hiltAt(x, z, rot, aim, weaponId, p, heavy = false) {
 }
 
 // Slab-style test of segment a->b against a sphere. Returns the first t in [0,1], or -1.
-export function sweepSegmentSphere(ax, ay, az, bx, by, bz, cx, cy, cz, radius) {
+function sweepSegmentSphere(ax, ay, az, bx, by, bz, cx, cy, cz, radius) {
   const dx = bx - ax;
   const dy = by - ay;
   const dz = bz - az;

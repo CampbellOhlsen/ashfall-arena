@@ -1,4 +1,3 @@
-import './audio.css';
 
 // Music and sound effects for Ashfall Arena.
 // Every clip is a real CC0 recording (see CREDITS.md), fetched at build time into

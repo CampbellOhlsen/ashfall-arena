@@ -4,21 +4,25 @@ import * as CANNON from 'cannon-es';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { PILLARS, ARENA, baseGround, groundHeight } from '../shared/config.js';
-import { repeatSet } from '../gfx/textures.js';
 import { createLitMaterial } from '../gfx/materials.js';
 import { buildWeaponLOD } from '../gfx/weapons.js';
 
 const GROUP_WORLD = 1;
 const GROUP_PLAYER = 2;
 const GROUP_PROP = 4;
+const GROUP_RAGDOLL = 8;
 
 const CRATE_HALF = 0.375;
 const CRATE_SIZE = 0.75;
 const BARREL_R = 0.36;
 const BARREL_H = 0.88;
 
-const _v = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+const _m4 = new THREE.Matrix4();
+const _oneScale = new THREE.Vector3(1, 1, 1);
+const _zeroScale = new THREE.Vector3(0, 0, 0);
+// Fixed simulation step shared by every display refresh rate.
+const STEP = 1 / 30;
 
 function mergeAll(list) {
   const g = mergeGeometries(list, false);
@@ -44,16 +48,22 @@ export class PhysicsWorld {
     this.matWorld = new CANNON.Material('world');
     this.matProp = new CANNON.Material('prop');
     this.matPlayer = new CANNON.Material('player');
+    this.matRagdoll = new CANNON.Material('ragdoll');
     world.addContactMaterial(new CANNON.ContactMaterial(this.matWorld, this.matProp, { friction: 0.58, restitution: 0.12 }));
     world.addContactMaterial(new CANNON.ContactMaterial(this.matProp, this.matProp, { friction: 0.45, restitution: 0.18 }));
     world.addContactMaterial(new CANNON.ContactMaterial(this.matPlayer, this.matProp, { friction: 0.1, restitution: 0.02 }));
+    world.addContactMaterial(new CANNON.ContactMaterial(this.matWorld, this.matRagdoll, { friction: 0.72, restitution: 0.02 }));
+    world.addContactMaterial(new CANNON.ContactMaterial(this.matProp, this.matRagdoll, { friction: 0.5, restitution: 0.06 }));
 
     this._buildStatic();
     this._buildMaterials();
     this.props = [];
+    this.propMeshes = {};
     this._buildProps();
+    this._buildPropMeshes();
     this.drops = [];
     this.playerBodies = new Map();
+    this.ragdolls = new Map();
     this.maxDrops = 10;
     this.dropLife = 22;
     this.accum = 0;
@@ -124,7 +134,7 @@ export class PhysicsWorld {
   _buildMaterials() {
     const lib = this.lib;
     const csm = this.csm;
-    const wood = repeatSet(lib.wood, 1, 1);
+    const wood = lib.wood;
     // One vertex-coloured material covers crates and barrels, so every prop is a single draw.
     this.materials = {
       prop: createLitMaterial(
@@ -259,7 +269,7 @@ export class PhysicsWorld {
       material: this.matProp,
       position: new CANNON.Vec3(x, y, z),
       collisionFilterGroup: GROUP_PROP,
-      collisionFilterMask: GROUP_WORLD | GROUP_PROP | GROUP_PLAYER,
+      collisionFilterMask: GROUP_WORLD | GROUP_PROP | GROUP_PLAYER | GROUP_RAGDOLL,
       linearDamping: 0.12,
       angularDamping: 0.28,
       allowSleep: true,
@@ -275,21 +285,57 @@ export class PhysicsWorld {
     }
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), rot);
     this.world.addBody(body);
-    const mesh = new THREE.Mesh(isCrate ? this.propGeos.crate : this.propGeos.barrel, this.materials.prop);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.position.copy(body.position);
-    mesh.quaternion.copy(body.quaternion);
-    this.scene.add(mesh);
-    // `lod` keeps its old name so the occlusion culler and reset code keep working.
+    // The visual is an instance in a shared InstancedMesh (one per prop kind).
     const prop = {
       kind,
       body,
-      lod: mesh,
+      mesh: null,
+      index: 0,
+      hidden: false,
       home: { x, y, z, qx: body.quaternion.x, qy: body.quaternion.y, qz: body.quaternion.z, qw: body.quaternion.w },
     };
     this.props.push(prop);
     return prop;
+  }
+
+  _buildPropMeshes() {
+    const counts = { crate: 0, barrel: 0 };
+    for (const prop of this.props) counts[prop.kind] += 1;
+    for (const kind of Object.keys(counts)) {
+      const mesh = new THREE.InstancedMesh(this.propGeos[kind], this.materials.prop, counts[kind]);
+      mesh.name = `prop-${kind}-instances`;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      // The bodies move, so do not cull the whole batch with a stale sphere.
+      mesh.frustumCulled = false;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.scene.add(mesh);
+      this.propMeshes[kind] = { mesh, next: 0 };
+    }
+    for (const prop of this.props) {
+      const slot = this.propMeshes[prop.kind];
+      prop.index = slot.next++;
+      prop.mesh = slot.mesh;
+      this._writePropMatrix(prop);
+    }
+    for (const kind of Object.keys(this.propMeshes)) this.propMeshes[kind].mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Copy one prop body transform into its instance slot (zero scale hides it). */
+  _writePropMatrix(prop) {
+    // Matrix4.compose reads THREE.Quaternion's private fields, so copy the cannon
+    // quaternion into a THREE one first.
+    const bq = prop.body.quaternion;
+    _q.set(bq.x, bq.y, bq.z, bq.w);
+    _m4.compose(prop.body.position, _q, prop.hidden ? _zeroScale : _oneScale);
+    prop.mesh.setMatrixAt(prop.index, _m4);
+  }
+
+  setPropHidden(prop, hidden) {
+    if (prop.hidden === hidden) return;
+    prop.hidden = hidden;
+    this._writePropMatrix(prop);
+    prop.mesh.instanceMatrix.needsUpdate = true;
   }
 
   _buildProps() {
@@ -321,11 +367,12 @@ export class PhysicsWorld {
       b.angularVelocity.setZero();
       b.wakeUp();
       b.aabbNeedsUpdate = true;
-      prop.lod.position.copy(b.position);
-      prop.lod.quaternion.copy(b.quaternion);
+      this._writePropMatrix(prop);
     }
-    // Remove dropped weapons.
+    for (const kind of Object.keys(this.propMeshes)) this.propMeshes[kind].mesh.instanceMatrix.needsUpdate = true;
+    // Remove dropped weapons and any ragdoll still on the field.
     for (const d of [...this.drops]) this._removeDrop(d);
+    for (const id of [...this.ragdolls.keys()]) this.removeRagdoll(id);
   }
 
   // ---- Players as kinematic push bodies --------------------------------
@@ -369,6 +416,98 @@ export class PhysicsWorld {
     rec.body.aabbNeedsUpdate = true;
   }
 
+  // ---- Ragdolls --------------------------------------------------------
+
+  /**
+   * Build a limp body from the dead fighter's bone transforms. Every body part collides
+   * with the world and props only, never with living players or other parts, so a body
+   * never blocks movement and never jitters on itself.
+   */
+  createRagdoll(id, spec) {
+    this.removeRagdoll(id);
+    const world = this.world;
+    const bodies = [];
+    const vx = spec.velocity ? spec.velocity[0] : 0;
+    const vy = spec.velocity ? spec.velocity[1] : 0;
+    const vz = spec.velocity ? spec.velocity[2] : 0;
+    for (const part of spec.bodies) {
+      const body = new CANNON.Body({
+        mass: part.mass,
+        material: this.matRagdoll,
+        position: new CANNON.Vec3(part.pos[0], part.pos[1], part.pos[2]),
+        quaternion: new CANNON.Quaternion(part.quat[0], part.quat[1], part.quat[2], part.quat[3]),
+        linearDamping: spec.damping?.linear ?? 0.34,
+        angularDamping: spec.damping?.angular ?? 0.8,
+        allowSleep: true,
+        sleepSpeedLimit: 0.22,
+        sleepTimeLimit: 0.6,
+        collisionFilterGroup: GROUP_RAGDOLL,
+        collisionFilterMask: GROUP_WORLD | GROUP_PROP,
+      });
+      const inv = body.quaternion.inverse();
+      for (const sh of part.shapes || []) {
+        const offsetWorld = new CANNON.Vec3(sh.offset?.[0] || 0, sh.offset?.[1] || 0, sh.offset?.[2] || 0);
+        const local = inv.vmult(offsetWorld);
+        if (sh.type === 'box') {
+          body.addShape(new CANNON.Box(new CANNON.Vec3(sh.half[0], sh.half[1], sh.half[2])), local);
+        } else {
+          body.addShape(new CANNON.Sphere(sh.radius), local);
+        }
+      }
+      body.velocity.set(vx + (part.velSpread?.[0] || 0), vy + (part.velSpread?.[1] || 0), vz + (part.velSpread?.[2] || 0));
+      if (part.spin) body.angularVelocity.set(part.spin[0], part.spin[1], part.spin[2]);
+      world.addBody(body);
+      bodies.push({ key: part.key, body });
+    }
+    const byKey = new Map(bodies.map((b) => [b.key, b.body]));
+    const constraints = [];
+    for (const j of spec.joints || []) {
+      const pa = byKey.get(j.parent);
+      const pb = byKey.get(j.child);
+      if (!pa || !pb) continue;
+      const pivotWorld = new CANNON.Vec3(j.pivot[0], j.pivot[1], j.pivot[2]);
+      const pivotA = pa.pointToLocalFrame(pivotWorld, new CANNON.Vec3());
+      const pivotB = pb.pointToLocalFrame(pivotWorld, new CANNON.Vec3());
+      const c = new CANNON.PointToPointConstraint(pa, pivotA, pb, pivotB, j.maxForce || 1e6);
+      world.addConstraint(c);
+      constraints.push(c);
+    }
+    const rec = {
+      id,
+      bodies,
+      byKey,
+      constraints,
+      born: performance.now(),
+      settleTimer: 0,
+      settled: false,
+    };
+    this.ragdolls.set(id, rec);
+    return rec;
+  }
+
+  removeRagdoll(id) {
+    const rec = this.ragdolls.get(id);
+    if (!rec) return;
+    for (const c of rec.constraints) this.world.removeConstraint(c);
+    for (const { body } of rec.bodies) this.world.removeBody(body);
+    this.ragdolls.delete(id);
+  }
+
+  /** Current ragdoll pose as [x, y, z, qx, qy, qz, qw] per part, in part order. */
+  ragdollPose(id) {
+    const rec = this.ragdolls.get(id);
+    if (!rec) return null;
+    return rec.bodies.map(({ body }) => [
+      body.position.x,
+      body.position.y,
+      body.position.z,
+      body.quaternion.x,
+      body.quaternion.y,
+      body.quaternion.z,
+      body.quaternion.w,
+    ]);
+  }
+
   // ---- Dropped weapons --------------------------------------------------
 
   dropWeapon(weaponId, x, z, vx = 0, vz = 0) {
@@ -409,7 +548,11 @@ export class PhysicsWorld {
     this.world.removeBody(entry.body);
     this.scene.remove(entry.lod);
     entry.lod.traverse((o) => {
-      if (o.isMesh && o.geometry) o.geometry.dispose();
+      if (!o.isMesh) return;
+      // Geometry is built per drop; materials are shared except the owned glow inlay.
+      if (o.geometry) o.geometry.dispose();
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) if (m && m.userData && m.userData.owned) m.dispose();
     });
   }
 
@@ -420,18 +563,23 @@ export class PhysicsWorld {
     for (const p of players) {
       this.updatePlayer(p.id, p.x, p.z, dt, p.active !== false);
     }
-    // Physics runs at 30 Hz instead of every render frame. cannon-es keeps its
-    // own remainder accumulator and still uses a fixed 1/60 s substep, so the
-    // simulation is stable and prop pushes feel the same, at half the CPU cost.
+    // Physics runs at a fixed 30 Hz, in 1/60 s cannon-es substeps, instead of every
+    // render frame. Time left over stays in this.accum for the next frame, so the
+    // simulation keeps real time at any refresh rate (60, 75, 120, 144 Hz and more).
     this.accum = Math.min(this.accum + dt, 0.1);
-    if (this.accum < 1 / 30) return;
-    this.world.step(1 / 60, this.accum, 2);
-    this.accum = 0;
+    let stepped = false;
+    while (this.accum >= STEP) {
+      this.world.step(1 / 60, STEP, 2);
+      this.accum -= STEP;
+      stepped = true;
+    }
+    if (!stepped) return;
 
-    for (const prop of this.props) {
-      const b = prop.body;
-      prop.lod.position.copy(b.position);
-      prop.lod.quaternion.copy(b.quaternion);
+    for (const kind of Object.keys(this.propMeshes)) {
+      for (const prop of this.props) {
+        if (prop.kind === kind && !prop.hidden) this._writePropMatrix(prop);
+      }
+      this.propMeshes[kind].mesh.instanceMatrix.needsUpdate = true;
     }
     const now = performance.now() / 1000;
     for (let i = this.drops.length - 1; i >= 0; i--) {
@@ -440,11 +588,28 @@ export class PhysicsWorld {
       d.lod.quaternion.copy(d.body.quaternion);
       if (now - d.born > this.dropLife) this._removeDrop(d);
     }
-  }
-
-  removeAllPlayersNotIn(ids) {
-    for (const id of [...this.playerBodies.keys()]) {
-      if (!ids.has(id)) this.removePlayer(id);
+          // Freeze a ragdoll once it has come to rest, so settled bodies cost no simulation.
+      // A small wobble is allowed (limbs resting on the ground still creep a little);
+      // the age cap guarantees a limp body is at rest well before the respawn timer.
+      for (const rec of this.ragdolls.values()) {
+        if (rec.settled) continue;
+        let moving = false;
+        for (const { body } of rec.bodies) {
+          if (body.velocity.lengthSquared() > 0.09 || body.angularVelocity.lengthSquared() > 1.2) {
+            moving = true;
+            break;
+          }
+        }
+        rec.settleTimer = moving ? 0 : rec.settleTimer + STEP;
+        if (rec.settleTimer >= 0.32 || performance.now() - rec.born > 2000) {
+        rec.settled = true;
+        for (const { body } of rec.bodies) {
+          body.velocity.setZero();
+          body.angularVelocity.setZero();
+          body.sleep();
+        }
+      }
     }
   }
+
 }

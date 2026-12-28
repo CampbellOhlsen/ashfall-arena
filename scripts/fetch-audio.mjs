@@ -3,7 +3,7 @@
 // sources and SHA-256 hashes below pin the exact bytes. A failed download is not
 // fatal: the game runs without that sound and logs one warning.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
@@ -142,14 +142,11 @@ async function writeOut(out, data) {
 
 const total = DIRECT.length + ARCHIVES.reduce((n, a) => n + Object.keys(a.entries).length, 0);
 let ok = 0;
-let pending = 0;
 
 async function handleDirect(item) {
-  pending++;
   const dest = join(OUT_DIR, item.out);
   if (await existsWithHash(dest, item.sha256)) {
     ok++;
-    pending--;
     return;
   }
   try {
@@ -161,8 +158,6 @@ async function handleDirect(item) {
     ok++;
   } catch (err) {
     console.warn(`[audio] could not fetch ${item.out} (${err.message}); the game will run without it`);
-  } finally {
-    pending--;
   }
 }
 
@@ -170,10 +165,8 @@ async function handleArchive(archive) {
   const entries = Object.entries(archive.entries);
   const missing = [];
   for (const [name, item] of entries) {
-    pending++;
     if (await existsWithHash(join(OUT_DIR, item.out), item.sha256)) {
       ok++;
-      pending--;
     } else {
       missing.push([name, item]);
     }
@@ -188,7 +181,6 @@ async function handleArchive(archive) {
   } catch (err) {
     for (const [, item] of missing) {
       console.warn(`[audio] could not fetch ${item.out} (${err.message}); the game will run without it`);
-      pending--;
     }
     return;
   }
@@ -205,8 +197,6 @@ async function handleArchive(archive) {
       ok++;
     } catch (err) {
       console.warn(`[audio] could not extract ${item.out} (${err.message}); the game will run without it`);
-    } finally {
-      pending--;
     }
   }
 }
@@ -214,7 +204,4 @@ async function handleArchive(archive) {
 for (const item of DIRECT) await handleDirect(item);
 for (const archive of ARCHIVES) await handleArchive(archive);
 
-// Remove stale temp files from cut-off downloads.
-for (const path of [join(OUT_DIR, '.tmp')]) await unlink(path).catch(() => {});
-void stat;
 console.log(`[audio] ${ok}/${total} sound files ready`);

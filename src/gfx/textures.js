@@ -1,5 +1,6 @@
 // Procedural PBR textures. Everything is generated at load time, so the game needs no image files.
 import * as THREE from 'three';
+import { smoothstep } from '../shared/config.js';
 
 function makeCanvas(w, h = w) {
   const c = document.createElement('canvas');
@@ -9,11 +10,6 @@ function makeCanvas(w, h = w) {
 }
 
 function smooth(t) {
-  return t * t * (3 - 2 * t);
-}
-
-function smoothstep(a, b, x) {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 }
 
@@ -362,7 +358,7 @@ function makeLeather(aniso) {
 // Rune ring and decals
 // ---------------------------------------------------------------------------
 
-export function makeRuneTexture() {
+function makeRuneTexture() {
   const size = 1024;
   const c = makeCanvas(size);
   const ctx = c.getContext('2d');
@@ -624,7 +620,7 @@ function makeImpactTexture() {
   return finishTexture(c, { srgb: true, wrap: false, aniso: 4 });
 }
 
-export function makeDecalTextures() {
+function makeDecalTextures() {
   return { blood: makeSplatTexture(), scratch: makeScratchTexture(), impact: makeImpactTexture() };
 }
 
@@ -646,17 +642,5 @@ export async function buildTextureLibrary(renderer) {
   lib.rune = makeRuneTexture();
   lib.decals = makeDecalTextures();
   return lib;
-}
-
-/** Clone a texture set and apply a UV repeat. */
-export function repeatSet(set, rx, ry) {
-  const out = {};
-  for (const key of Object.keys(set)) {
-    const t = set[key].clone();
-    t.needsUpdate = true;
-    t.repeat.set(rx, ry);
-    out[key] = t;
-  }
-  return out;
 }
 

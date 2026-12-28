@@ -1,16 +1,19 @@
-import './style.css';
 import { Vector3 } from 'three';
 import { Game } from './game/game.js';
 import { NetClient } from './net.js';
 import {
   WEAPONS,
-  ARMORS,
-  WEAPON_IDS,
-  ARMOR_IDS,
+  CLASSES,
+  CLASS_IDS,
   PLAYER_COLORS,
   GAME,
   zoneLabel,
-  attackDamage,
+  getClass,
+  pickClassId,
+  classAttackDamage,
+  classAttackTiming,
+  classMaxHealth,
+  classMaxStamina,
 } from './shared/config.js';
 
 const $ = (id) => document.getElementById(id);
@@ -31,6 +34,11 @@ function normalizeRoom(raw) {
     .slice(0, 4);
 }
 
+/** Room code in the current page URL (?room=CODE), if any. */
+function invitedRoom() {
+  return normalizeRoom(new URLSearchParams(location.search).get('room'));
+}
+
 function colorHex(n) {
   return '#' + Number(n).toString(16).padStart(6, '0');
 }
@@ -43,8 +51,8 @@ function weaponName(id) {
   return (WEAPONS[id] || WEAPONS.sword).name;
 }
 
-function armorName(id) {
-  return (ARMORS[id] || ARMORS.vanguard).name;
+function className(id) {
+  return getClass(id).name;
 }
 
 function loadPrefs() {
@@ -59,7 +67,7 @@ function savePrefs() {
   try {
     localStorage.setItem(
       'ashfall.prefs',
-      JSON.stringify({ name: getPlayerName(), weapon: selectedWeapon, armor: selectedArmor }),
+      JSON.stringify({ name: getPlayerName(), cls: selectedClass }),
     );
   } catch {
     /* storage may be blocked in private or embedded contexts */
@@ -76,9 +84,7 @@ function getPlayerName() {
 // ---------------------------------------------------------------------------
 
 const prefs = loadPrefs();
-let selectedWeapon = WEAPON_IDS.includes(prefs.weapon) ? prefs.weapon : 'sword';
-let selectedArmor = ARMOR_IDS.includes(prefs.armor) ? prefs.armor : 'vanguard';
-let roomFromUrl = normalizeRoom(new URLSearchParams(location.search).get('room'));
+let selectedClass = pickClassId(prefs.cls);
 let game = null;
 let net = null;
 let joined = false;
@@ -90,6 +96,7 @@ let helpOpen = false;
 let lastToast = { text: '', t: 0 };
 let hitmarkerTimer = null;
 let vignetteTimer = null;
+let crosshairTimer = null;
 const isTouchDevice = !!(
   (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
   (navigator.maxTouchPoints > 0 && 'ontouchstart' in window)
@@ -107,89 +114,57 @@ const ICONS = {
   spear: '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 25L21 6"/><path d="M16.5 3l8 1-1 8-6.4-2.2z"/><path d="M9.5 18l4.4 3.8"/><path d="M5 22.5l2.2 2.2"/></svg>',
 };
 
-function speedLabel(w) {
-  if (w.windup < 0.24) return 'Fast';
-  if (w.windup < 0.36) return 'Medium';
+function classSpeedLabel(id) {
+  const total = classAttackTiming(id).total;
+  if (total <= 0.68) return 'Fast';
+  if (total <= 1.05) return 'Medium';
   return 'Slow';
 }
 
-function weaponCardHTML(id, compact = false) {
-  const w = WEAPONS[id];
+function classCardHTML(id) {
+  const c = CLASSES[id];
+  const w = WEAPONS[c.weapon];
   return `
-    <button class="weapon-card" type="button" data-weapon="${id}" aria-pressed="false">
-      <span class="w-icon" aria-hidden="true">${ICONS[id] || ''}</span>
-      <span class="w-name">${w.name}</span>
-      <span class="w-stats">DMG ${attackDamage(id)} · RNG ${w.range.toFixed(1)} · ${speedLabel(w)}</span>
-      <span class="w-tag">${w.tagline}</span>
-    </button>`;
-}
-
-function armorChipHTML(id) {
-  const a = ARMORS[id];
-  return `
-    <button class="armor-chip" type="button" data-armor="${id}" aria-pressed="false">
-      <span class="armor-swatch" style="--sw:${colorHex(a.trim)}"></span>
-      <span><span class="armor-name">${a.name}</span><small>Rating ${a.armorRating} · ${a.tagline}</small></span>
+    <button class="class-card" type="button" data-cls="${id}" aria-pressed="false">
+      <span class="w-icon" aria-hidden="true">${ICONS[c.weapon] || ''}</span>
+      <span class="w-name">${c.name}</span>
+      <span class="w-stats">HP ${c.health} · DMG ${classAttackDamage(id)} · ${classSpeedLabel(id)}</span>
+      <span class="w-tag">${w.name} · RNG ${w.range.toFixed(1)} · ${c.tagline}</span>
     </button>`;
 }
 
 function buildLoadoutUI() {
-  $('landing-weapons').innerHTML = WEAPON_IDS.map((id) => weaponCardHTML(id, false)).join('');
-  $('lobby-weapons').innerHTML = WEAPON_IDS.map((id) => weaponCardHTML(id, true)).join('');
-  $('landing-armors').innerHTML = ARMOR_IDS.map(armorChipHTML).join('');
-  $('lobby-armors').innerHTML = ARMOR_IDS.map(armorChipHTML).join('');
-  for (const rootId of ['landing-weapons', 'lobby-weapons']) {
+  const html = CLASS_IDS.map((id) => classCardHTML(id)).join('');
+  $('landing-classes').innerHTML = html;
+  $('lobby-classes').innerHTML = html;
+  for (const rootId of ['landing-classes', 'lobby-classes']) {
     $(rootId).addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-weapon]');
+      const btn = e.target.closest('[data-cls]');
       if (!btn || btn.disabled) return;
-      selectWeapon(btn.dataset.weapon);
-    });
-  }
-  for (const rootId of ['landing-armors', 'lobby-armors']) {
-    $(rootId).addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-armor]');
-      if (!btn || btn.disabled) return;
-      selectArmor(btn.dataset.armor);
+      selectClass(btn.dataset.cls);
     });
   }
 }
 
 function syncLoadoutUI() {
-  document.querySelectorAll('[data-weapon]').forEach((btn) => {
-    const on = btn.dataset.weapon === selectedWeapon;
+  document.querySelectorAll('[data-cls]').forEach((btn) => {
+    const on = btn.dataset.cls === selectedClass;
     btn.classList.toggle('selected', on);
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     btn.disabled = loadoutLocked && joined;
   });
-  document.querySelectorAll('[data-armor]').forEach((btn) => {
-    const on = btn.dataset.armor === selectedArmor;
-    btn.classList.toggle('selected', on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    btn.disabled = loadoutLocked && joined;
-  });
-  if ($('lobby-status') && loadoutLocked && joined) {
-    // loadout hints are refreshed by renderLobby on the next HUD tick
-  }
 }
 
-function selectWeapon(id) {
-  if (!WEAPONS[id] || loadoutLocked) return;
-  selectedWeapon = id;
-  savePrefs();
-  syncLoadoutUI();
-  sendLoadout();
-}
-
-function selectArmor(id) {
-  if (!ARMORS[id] || loadoutLocked) return;
-  selectedArmor = id;
+function selectClass(id) {
+  if (!Object.hasOwn(CLASSES, id) || loadoutLocked) return;
+  selectedClass = id;
   savePrefs();
   syncLoadoutUI();
   sendLoadout();
 }
 
 function sendLoadout() {
-  if (joined && net) net.send({ type: 'setLoadout', weapon: selectedWeapon, armor: selectedArmor });
+  if (joined && net) net.send({ type: 'setLoadout', cls: selectedClass });
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +236,7 @@ async function copyInviteLink() {
   toast(ok ? `Invite link copied for room ${code}` : `Share this link: ${text}`, ok ? '' : 'error');
 }
 
-function startHello(room, create) {
+function startHello(room) {
   if (connecting) return;
   setConnecting(true);
   setLandingHint('');
@@ -282,10 +257,8 @@ function startHello(room, create) {
     client.send({
       type: 'hello',
       name: getPlayerName(),
-      weapon: selectedWeapon,
-      armor: selectedArmor,
+      cls: selectedClass,
       room: room || undefined,
-      create: !!create,
     });
   });
 
@@ -327,13 +300,38 @@ function startHello(room, create) {
     handleSnapshotUI(snap);
     refreshUiNow();
   });
-  client.on('attack', (msg) => game.onAttack(msg));
-  client.on('attackRejected', (msg) => game.onAttackRejected(msg));
-  client.on('dodge', (msg) => game.onDodge(msg));
-  client.on('hit', (msg) => game.onHit(msg));
-  client.on('parry', (msg) => game.onParry(msg));
-  client.on('kill', (msg) => game.onKill(msg));
-  client.on('notice', (msg) => game.onNotice(msg));
+  client.on('attack', (msg) => {
+    if (net !== client) return;
+    game.onAttack(msg);
+  });
+  client.on('attackRejected', (msg) => {
+    if (net !== client) return;
+    game.onAttackRejected(msg);
+  });
+  client.on('dodge', (msg) => {
+    if (net !== client) return;
+    game.onDodge(msg);
+  });
+  client.on('hit', (msg) => {
+    if (net !== client) return;
+    game.onHit(msg);
+  });
+  client.on('ragdoll', (msg) => {
+    if (net !== client) return;
+    game.onRagdoll(msg);
+  });
+  client.on('parry', (msg) => {
+    if (net !== client) return;
+    game.onParry(msg);
+  });
+  client.on('kill', (msg) => {
+    if (net !== client) return;
+    game.onKill(msg);
+  });
+  client.on('notice', (msg) => {
+    if (net !== client) return;
+    game.onNotice(msg);
+  });
   client.on('roundStart', (msg) => {
     if (net !== client) return;
     if (helpOpen) setHelp(false);
@@ -346,6 +344,7 @@ function startHello(room, create) {
     ui.roundStart?.();
   });
   client.on('respawn', (msg) => {
+    if (net !== client) return;
     game.onRespawn(msg);
     if (msg.id === game.local.id) {
       toast('Back in the fight');
@@ -366,8 +365,7 @@ function onWelcome(msg) {
   joined = true;
   connecting = false;
   currentRoom = msg.room;
-  selectedWeapon = WEAPON_IDS.includes(msg.you.weapon) ? msg.you.weapon : 'sword';
-  selectedArmor = ARMOR_IDS.includes(msg.you.armor) ? msg.you.armor : 'vanguard';
+  selectedClass = pickClassId(msg.you.cls);
   savePrefs();
   $('room-input').value = currentRoom;
   try {
@@ -412,9 +410,11 @@ function leaveToTitle() {
   $('kill-feed').innerHTML = '';
   $('nameplates').innerHTML = '';
   npEls.clear();
+  resetHudCache();
   setConnecting(false);
   updateEnterButton();
-  setLandingHint(roomFromUrl ? `You were invited to room ${roomFromUrl}. Pick a weapon and join.` : '');
+  const invite = invitedRoom();
+  setLandingHint(invite ? `You were invited to room ${invite}. Pick a class and join.` : '');
   syncLoadoutUI();
 }
 
@@ -428,10 +428,7 @@ function handleSnapshotUI(snap, welcome = false) {
   currentSnapshot = snap;
   const phase = snap.phase;
 
-  $('landing').classList.add('hidden');
-  $('lobby').classList.toggle('hidden', phase !== 'lobby');
-  $('endscreen').classList.toggle('hidden', phase !== 'ended');
-  $('hud').classList.toggle('hidden', phase !== 'playing');
+  setOverlayPhase(phase);
   if (phase !== 'playing') game.setControlsEnabled(false);
   else game.setControlsEnabled(!helpOpen);
 
@@ -469,7 +466,7 @@ function renderLobby(state) {
         <div class="lobby-row ${isSelf ? 'you' : ''}">
           <span class="slot-dot" style="--dot:${slotColor(slot)}"></span>
           <span class="lobby-name">${esc(p.name)}${p.host ? '<span class="host-badge">HOST</span>' : ''}${isSelf ? '<span class="you-tag">YOU</span>' : ''}</span>
-          <span class="lobby-gear"><b>${weaponName(p.weapon)}</b> · ${armorName(p.armor)}</span>
+          <span class="lobby-gear"><b>${className(p.cls)}</b> · ${weaponName(p.weapon)}</span>
         </div>`);
     } else {
       rows.push(`
@@ -488,12 +485,9 @@ function renderLobby(state) {
   const statusText = state.host
     ? state.players.length <= 1
       ? 'You are the host. Start solo to practise, or send the invite link to friends.'
-      : 'You are the host. Start when everyone has picked a weapon.'
-    : `Waiting for ${hostPlayer ? esc(hostPlayer.name) : 'the host'} to start. You can change gear until the round begins.`;
-  setHTML('lobby-status', loadoutLocked ? 'Gear is locked while you are alive in a round.' : statusText);
-  if (selectedWeapon && selectedArmor) {
-    // Selected states are handled by syncLoadoutUI; this keeps ARIA in step after server updates.
-  }
+      : 'You are the host. Start when everyone has picked a class.'
+    : `Waiting for ${hostPlayer ? esc(hostPlayer.name) : 'the host'} to start. You can change class until the round begins.`;
+  setHTML('lobby-status', loadoutLocked ? 'Your class is locked for the whole round.' : statusText);
 }
 
 // ---------------------------------------------------------------------------
@@ -529,7 +523,7 @@ function renderEndScreen(state) {
         <tr class="${cls}">
           <td>${i + 1}</td>
           <td><span class="td-dot" style="--dot:${slotColor(p.slot)}"></span>${esc(p.name)}${p.id === state.selfId ? ' <span style="color:#e7b86a;font-size:11px">(you)</span>' : ''}</td>
-          <td class="td-weapon">${weaponName(p.weapon)} · ${armorName(p.armor)}</td>
+          <td class="td-weapon">${className(p.cls)} · ${weaponName(p.weapon)}</td>
           <td>${p.kills}</td>
           <td>${p.deaths}</td>
           <td>${p.score}</td>
@@ -568,7 +562,8 @@ function pulseCrosshair() {
   const ch = $('crosshair');
   if (!ch) return;
   ch.classList.add('pulse');
-  setTimeout(() => ch.classList.remove('pulse'), 90);
+  clearTimeout(crosshairTimer);
+  crosshairTimer = setTimeout(() => ch.classList.remove('pulse'), 90);
 }
 
 function flashVignette() {
@@ -579,9 +574,13 @@ function flashVignette() {
   vignetteTimer = setTimeout(() => v.classList.remove('show'), 110);
 }
 
-// The HUD refreshes about 11 times a second. Cache the last value written to each
-// field so the DOM is only touched when something actually changes.
+// The HUD refreshes at most about 11 times a second (every 90 ms), while snapshots
+// arrive at 20 Hz. Cache the last value written to each field so the DOM is only
+// touched when something actually changes.
 const hudCache = {};
+function resetHudCache() {
+  for (const key of Object.keys(hudCache)) delete hudCache[key];
+}
 function setText(id, text) {
   if (hudCache[id] === text) return;
   hudCache[id] = text;
@@ -593,26 +592,26 @@ function setHTML(id, html) {
   $(id).innerHTML = html;
 }
 
+/** Show the overlay that matches the server phase. */
+function setOverlayPhase(phase) {
+  $('landing').classList.add('hidden');
+  $('lobby').classList.toggle('hidden', phase !== 'lobby');
+  $('endscreen').classList.toggle('hidden', phase !== 'ended');
+  $('hud').classList.toggle('hidden', phase !== 'playing');
+}
+
 function updateHud(state) {
   if (!state || !state.connected) return;
   const phase = state.phase;
 
   // Overlays follow the server phase.
-  $('landing').classList.add('hidden');
-  $('lobby').classList.toggle('hidden', phase !== 'lobby');
-  $('endscreen').classList.toggle('hidden', phase !== 'ended');
-  $('hud').classList.toggle('hidden', phase !== 'playing');
+  setOverlayPhase(phase);
 
   // Room code appears in both lobby and HUD.
-  if (state.room) {
-    setText('hud-code', state.room);
-    if ($('room-input').value !== state.room && !document.activeElement?.matches?.('#room-input')) {
-      $('room-input').value = state.room;
-    }
-  }
+  if (state.room) updateRoomCode(state.room);
 
-  // Loadout lock follows alive status during a round.
-  const nextLock = phase === 'playing' && state.me.alive;
+  // The picked class stays the same for the whole round.
+  const nextLock = phase === 'playing';
   if (nextLock !== loadoutLocked) {
     loadoutLocked = nextLock;
     syncLoadoutUI();
@@ -626,32 +625,56 @@ function updateHud(state) {
     $('respawn').classList.add('hidden');
     return;
   }
+  updatePlayingHud(state);
+}
 
+function updateRoomCode(room) {
+  setText('hud-code', room);
+  if ($('room-input').value !== room && !document.activeElement?.matches?.('#room-input')) {
+    $('room-input').value = room;
+  }
+}
+
+function updatePlayingHud(state) {
   const me = state.me;
-  const hp = clamp(me.hp, 0, GAME.maxHealth);
-  const st = clamp(me.stamina, 0, GAME.maxStamina);
+  updateVitals(me);
+  updateMatchStatus(state, me);
+  updateAimReadout(me);
+  $('cine-badge').classList.toggle('hidden', !me.cinematic);
+  updateScoreStrip(state);
+  updateRespawnTimer(me);
+}
+
+function updateVitals(me) {
+  const maxHp = classMaxHealth(me.cls);
+  const maxSt = classMaxStamina(me.cls);
+  const hp = clamp(me.hp, 0, maxHp);
+  const st = clamp(me.stamina, 0, maxSt);
   const hpFill = $('hp-fill');
-  hpFill.style.width = `${hp}%`;
-  hpFill.parentElement.classList.toggle('low', hp <= 30 && me.alive);
+  hpFill.style.width = `${(hp / maxHp) * 100}%`;
+  hpFill.parentElement.classList.toggle('low', hp <= maxHp * 0.3 && me.alive);
   $('hp-text').textContent = Math.round(hp);
-  $('st-fill').style.width = `${st}%`;
+  $('st-fill').style.width = `${(st / maxSt) * 100}%`;
   $('st-fill').parentElement.classList.toggle('empty', st < 12);
   $('st-text').textContent = Math.round(st);
 
   // Damage vignette also warns at low health.
   const v = $('damage-vignette');
-  v.classList.toggle('low', hp <= 30 && me.alive && hp > 0);
+  v.classList.toggle('low', hp <= maxHp * 0.3 && me.alive && hp > 0);
   if (!me.alive) v.classList.remove('low');
+}
 
+function updateMatchStatus(state, me) {
   setText('hud-objective', `First to ${state.scoreLimit} kills · ${state.roundSeconds}s`);
   setText('hud-timer', formatTime(state.timeLeft));
   $('hud-timer').classList.toggle('danger', state.timeLeft <= 10);
   setText('hud-phase', me.cinematic ? 'CINEMATIC' : state.timeLeft <= 10 ? 'FINAL SECONDS' : 'ROUND');
-
+  setText('hud-cls', className(me.cls));
   setText('hud-weapon', weaponName(me.weapon));
-  setText('hud-armor', armorName(me.armor));
   $('hud-guard').classList.toggle('hidden', !me.blocking);
+}
 
+function updateAimReadout(me) {
   const aimLabel = me.aim >= 0.35 ? 'HEAD' : me.aim <= -0.35 ? 'LEGS' : 'TORSO';
   setText('aim-readout', aimLabel);
   const aimColor = aimLabel === 'HEAD' ? '#ffd66b' : aimLabel === 'LEGS' ? '#8fe3ff' : '#e7b86a';
@@ -659,9 +682,9 @@ function updateHud(state) {
     hudCache.aimColor = aimColor;
     $('aim-readout').style.color = aimColor;
   }
+}
 
-  $('cine-badge').classList.toggle('hidden', !me.cinematic);
-
+function updateScoreStrip(state) {
   // Score strip: highest score first.
   const ranked = [...state.players].sort((a, b) => b.score - a.score || b.kills - a.kills || a.slot - b.slot);
   setHTML(
@@ -676,8 +699,9 @@ function updateHud(state) {
       )
       .join(''),
   );
+}
 
-  // Respawn countdown.
+function updateRespawnTimer(me) {
   const respawnEl = $('respawn');
   if (me.waiting) {
     respawnEl.classList.remove('hidden');
@@ -685,7 +709,6 @@ function updateHud(state) {
   } else {
     respawnEl.classList.add('hidden');
   }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -813,6 +836,7 @@ const ui = {
     $('landing').classList.add('hidden');
     $('hud').classList.remove('hidden');
     $('cine-badge').classList.add('hidden');
+    resetHudCache();
   },
   disconnected(reason) {
     $('hud').classList.add('hidden');
@@ -823,6 +847,7 @@ const ui = {
     helpOpen = false;
     $('nameplates').innerHTML = '';
     npEls.clear();
+    resetHudCache();
     $('disconnect-text').textContent = reason || 'The room connection closed.';
     $('disconnect').classList.remove('hidden');
     loadoutLocked = false;
@@ -846,54 +871,106 @@ function setHelp(open) {
 // Nameplates (DOM labels projected from 3D)
 // ---------------------------------------------------------------------------
 
+// id -> { el, nameEl, fillEl, name, color, display, transform, width }
 const npEls = new Map();
 const _proj = new Vector3();
+let npWasActive = false;
 
 function updateNameplates() {
   requestAnimationFrame(updateNameplates);
   if (!game || !game.camera || !game.views) return;
   const active = joined && currentSnapshot?.phase === 'playing';
-  for (const [id, el] of npEls) {
-    if (!game.views.has(id)) {
-      el.remove();
-      npEls.delete(id);
-    }
-  }
+  removeStaleNameplates();
   if (!active) {
-    for (const el of npEls.values()) el.style.display = 'none';
+    hideNameplates();
     return;
   }
-  const root = $('nameplates');
+  npWasActive = true;
   const w = window.innerWidth;
   const h = window.innerHeight;
   for (const [id, view] of game.views) {
     if (view.isLocal) continue;
-    let el = npEls.get(id);
-    if (!el) {
-      el = document.createElement('div');
-      el.className = 'nameplate';
-      el.innerHTML = '<div class="np-name"></div><div class="np-bar"><div class="np-fill"></div></div>';
-      root.appendChild(el);
-      npEls.set(id, el);
-    }
-    if (el.dataset.name !== view.name) {
-      el.dataset.name = view.name;
-      el.querySelector('.np-name').textContent = view.name;
-      el.style.setProperty('--np-color', view.colorCss);
-    }
-    if (view.animator.dead || view.occluded || !view.initialized) {
-      el.style.display = 'none';
-      continue;
-    }
-    _proj.set(view.x, view.y + 2.12, view.z).project(game.camera);
-    if (_proj.z > 1 || _proj.z < -1 || Math.abs(_proj.x) > 1.15 || Math.abs(_proj.y) > 1.15) {
-      el.style.display = 'none';
-      continue;
-    }
-    el.style.display = 'block';
-    el.style.transform = `translate(${(_proj.x * 0.5 + 0.5) * w}px, ${(-_proj.y * 0.5 + 0.5) * h}px) translate(-50%, -100%)`;
-    el.querySelector('.np-fill').style.width = `${clamp(view.hp, 0, 100)}%`;
+    updateNameplate(id, view, w, h);
   }
+}
+
+function removeStaleNameplates() {
+  for (const [id, st] of npEls) {
+    if (!game.views.has(id)) {
+      st.el.remove();
+      npEls.delete(id);
+    }
+  }
+}
+
+function hideNameplates() {
+  // Hidden once when play ends; after that this loop does no work.
+  if (!npWasActive) return;
+  for (const st of npEls.values()) {
+    if (st.display !== 'none') {
+      st.el.style.display = 'none';
+      st.display = 'none';
+    }
+  }
+  npWasActive = false;
+}
+
+function updateNameplate(id, view, w, h) {
+  let st = npEls.get(id);
+  if (!st) {
+    const el = document.createElement('div');
+    el.className = 'nameplate';
+    el.innerHTML = '<div class="np-name"></div><div class="np-bar"><div class="np-fill"></div></div>';
+    $('nameplates').appendChild(el);
+    st = {
+      el,
+      nameEl: el.querySelector('.np-name'),
+      fillEl: el.querySelector('.np-fill'),
+      name: '',
+      color: '',
+      display: '',
+      transform: '',
+      width: '',
+    };
+    npEls.set(id, st);
+  }
+  // Only touch the DOM when a value actually changed.
+  if (st.name !== view.name) {
+    st.name = view.name;
+    st.nameEl.textContent = view.name;
+  }
+  if (st.color !== view.colorCss) {
+    st.color = view.colorCss;
+    st.el.style.setProperty('--np-color', view.colorCss);
+  }
+  const { display, transform } = nameplatePlacement(view, w, h);
+  if (st.display !== display) {
+    st.display = display;
+    st.el.style.display = display;
+  }
+  if (display !== 'block') return;
+  if (st.transform !== transform) {
+    st.transform = transform;
+    st.el.style.transform = transform;
+  }
+  const width = `${clamp(view.hp, 0, 100)}%`;
+  if (st.width !== width) {
+    st.width = width;
+    st.fillEl.style.width = width;
+  }
+}
+
+/** Screen placement of one nameplate, or display 'none' when it is off screen or hidden. */
+function nameplatePlacement(view, w, h) {
+  if (view.animator.dead || view.occluded || !view.initialized) return { display: 'none', transform: '' };
+  _proj.set(view.x, view.y + 2.12, view.z).project(game.camera);
+  if (_proj.z > 1 || _proj.z < -1 || Math.abs(_proj.x) > 1.15 || Math.abs(_proj.y) > 1.15) {
+    return { display: 'none', transform: '' };
+  }
+  return {
+    display: 'block',
+    transform: `translate(${(_proj.x * 0.5 + 0.5) * w}px, ${(-_proj.y * 0.5 + 0.5) * h}px) translate(-50%, -100%)`,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -901,20 +978,28 @@ function updateNameplates() {
 // ---------------------------------------------------------------------------
 
 async function boot() {
-  if (!WEAPON_IDS.length) return;
+  if (!CLASS_IDS.length) return;
   buildLoadoutUI();
   $('name-input').value = prefs.name || `Wanderer-${Math.floor(100 + Math.random() * 900)}`;
-  $('room-input').value = roomFromUrl || '';
+  const invite = invitedRoom();
+  $('room-input').value = invite || '';
   savePrefs();
   syncLoadoutUI();
   setConnecting(false);
   updateEnterButton();
-  if (roomFromUrl) {
-    setLandingHint(`You were invited to room ${roomFromUrl}. Pick a weapon, then join the room.`, 'ok');
+  if (invite) {
+    setLandingHint(`You were invited to room ${invite}. Pick a class, then join the room.`, 'ok');
   }
+  bindUiEvents();
 
+  // Initialize the 3D game.
+  await initGame();
+}
+
+/** Wire every landing, lobby, help and keyboard listener once. */
+function bindUiEvents() {
   // Landing events.
-  $('create-btn').addEventListener('click', () => startHello(null, true));
+  $('create-btn').addEventListener('click', () => startHello(null));
   $('enter-btn').addEventListener('click', () => {
     const code = normalizeRoom($('room-input').value);
     if (code.length !== 4) {
@@ -922,7 +1007,7 @@ async function boot() {
       $('room-input').focus();
       return;
     }
-    startHello(code, false);
+    startHello(code);
   });
   $('room-input').addEventListener('input', () => {
     $('room-input').value = normalizeRoom($('room-input').value);
@@ -974,7 +1059,9 @@ async function boot() {
     }
   });
 
-  // Initialize the 3D game.
+}
+
+async function initGame() {
   const canvas = $('game-canvas');
   game = new Game(canvas, ui);
   window.__ashfall = {

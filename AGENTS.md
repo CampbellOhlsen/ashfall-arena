@@ -2,6 +2,14 @@
 
 This project builds small browser games that Campbell plays with friends. Most are 2D canvas or Three.js games with a Vite build. Some have a Node server with WebSockets for multiplayer rooms.
 
+## How this game works
+- This game is Ashfall Arena (the 3D melee arena game). The stack is Three.js and cannon-es on the client, a Node server with Express and WebSockets, and a Vite build.
+- Install: `npm install`. Run in dev: `npm run dev` (home page at `http://localhost:3000`).
+- Build: `npm run build`. Start the production server: `npm start`.
+- Deploy: push to GitHub. Render (`render.yaml`, `autoDeploy: true`) runs build `npm install --include=dev && npm run build` and start `npm start`.
+- Live link: none yet. Do not use `https://ashfall-arena.onrender.com`; it serves a different game.
+- Secrets the agent needs: `DISCORD_WEBHOOK_URL` (for Discord posts). The server reads only `PORT` and `NODE_ENV`.
+
 ## Before you finish any task
 - Open the game in a real browser and play the changed part. Do not report a change as done from code alone.
 - Check the console for errors and fix them first.
@@ -31,6 +39,17 @@ This project builds small browser games that Campbell plays with friends. Most a
 - A private preview link only works for the owner. When a game will be shared, make sure there is a public link and say how it is hosted.
 - Games with a Node server, WebSockets or a database need a server host such as Render. Static games can use GitHub Pages or similar.
 - Never ask the user to paste passwords, API keys or tokens in chat. Say where to save them.
+
+## Discord updates
+- During any long task, post a short progress update to Discord every 10 to 15 minutes while you work, not only after a deploy.
+- Each progress update has four parts: the game name, what you are doing now, what is done, and what is next.
+- Send at most one progress update per 10 minutes.
+- Never include a full log or any secret value in a progress update. Send it with `curl` to `$DISCORD_WEBHOOK_URL`, and never print the URL. If the secret is missing, skip the update and say so in your reply.
+- When a deploy finishes and the game is live, post to Discord: a short message with the game name, what changed, and the live link.
+- When you make a visual change, post a screenshot of it with the reply. For a deploy, also post the screenshot to Discord with the live link.
+- Post to Discord by sending the webhook URL from the `DISCORD_WEBHOOK_URL` secret. Use `curl` with multipart form data (`-F`) so the screenshot image attaches as a file (`file=@path`), and the text is the message content (`content=...`). Use the game's live link from its README (if it has none, use the link from `render.yaml` and say so).
+- Never print the webhook URL or the secret value in the chat, logs, screenshots or commits.
+- If the secret is missing or the post fails, say so in the reply.
 
 ## How to report back
 - Lead with what works and how to try it.

@@ -6,24 +6,57 @@ import {
   PLAYER_COLORS,
   groundHeight,
   lerpAngle,
-  attackTiming,
+  classAttackTiming,
+  classMaxHealth,
+  classMaxStamina,
+  classRagdollKick,
 } from '../shared/config.js';
 import { CharacterAnimator } from '../character/animator.js';
 import { WeaponTrail } from '../fx/trails.js';
 
+// Scratch objects for copying ragdoll body transforms into skeleton bones.
+const _one = new THREE.Vector3(1, 1, 1);
+const _mat = new THREE.Matrix4();
+const _inv = new THREE.Matrix4();
+const _tv = new THREE.Vector3();
+const _tq = new THREE.Quaternion();
+const _ts = new THREE.Vector3();
+
+// Part order is top-down along the skeleton, so a parent bone is placed before its children.
+const RAGDOLL_LAYOUT = [
+  { key: 'pelvis', bone: 'pelvis', mass: 5.0, shapes: [{ type: 'box', half: [0.16, 0.12, 0.13] }] },
+  { key: 'chest', bone: 'chest', mass: 7.0, shapes: [{ type: 'box', half: [0.18, 0.21, 0.13] }] },
+  { key: 'head', bone: 'head', mass: 2.2, shapes: [{ type: 'sphere', radius: 0.155 }] },
+  { key: 'upperArmL', bone: 'upperArmL', parent: 'chest', mass: 1.6, shapes: [{ type: 'sphere', radius: 0.078 }] },
+  { key: 'lowerArmL', bone: 'lowerArmL', parent: 'upperArmL', mass: 1.2, end: 'handL', shapes: [{ type: 'sphere', radius: 0.066 }, { type: 'sphere', radius: 0.058, atEnd: true }] },
+  { key: 'upperArmR', bone: 'upperArmR', parent: 'chest', mass: 1.6, shapes: [{ type: 'sphere', radius: 0.078 }] },
+  { key: 'lowerArmR', bone: 'lowerArmR', parent: 'upperArmR', mass: 1.2, end: 'handR', shapes: [{ type: 'sphere', radius: 0.066 }, { type: 'sphere', radius: 0.058, atEnd: true }] },
+  { key: 'upperLegL', bone: 'upperLegL', parent: 'pelvis', mass: 2.6, shapes: [{ type: 'sphere', radius: 0.098 }] },
+  { key: 'lowerLegL', bone: 'lowerLegL', parent: 'upperLegL', mass: 2.0, end: 'footL', shapes: [{ type: 'sphere', radius: 0.08 }, { type: 'sphere', radius: 0.068, atEnd: true }] },
+  { key: 'upperLegR', bone: 'upperLegR', parent: 'pelvis', mass: 2.6, shapes: [{ type: 'sphere', radius: 0.098 }] },
+  { key: 'lowerLegR', bone: 'lowerLegR', parent: 'upperLegR', mass: 2.0, end: 'footR', shapes: [{ type: 'sphere', radius: 0.08 }, { type: 'sphere', radius: 0.068, atEnd: true }] },
+];
+const RAGDOLL_JOINTS = [
+  ['pelvis', 'chest'], ['chest', 'head'],
+  ['chest', 'upperArmL'], ['upperArmL', 'lowerArmL'],
+  ['chest', 'upperArmR'], ['upperArmR', 'lowerArmR'],
+  ['pelvis', 'upperLegL'], ['upperLegL', 'lowerLegL'],
+  ['pelvis', 'upperLegR'], ['upperLegR', 'lowerLegR'],
+];
+
 export class PlayerView {
-  constructor({ id, name, slot, weapon, armor, isLocal, scene, charFactory }) {
+  constructor({ id, name, slot, cls, weapon, isLocal, scene, charFactory }) {
     this.id = id;
     this.name = name;
     this.slot = slot;
+    this.cls = cls;
     this.weapon = weapon;
-    this.armor = armor;
     this.isLocal = isLocal;
     this.scene = scene;
     this.colorCss = '#' + new THREE.Color(PLAYER_COLORS[slot % PLAYER_COLORS.length]).getHexString();
 
     this.trail = new WeaponTrail(scene, (WEAPONS[weapon] || WEAPONS.sword).trail);
-    this.rig = charFactory.build({ armor, weapon, color: PLAYER_COLORS[slot % PLAYER_COLORS.length] });
+    this.rig = charFactory.build({ cls, weapon, color: PLAYER_COLORS[slot % PLAYER_COLORS.length] });
     scene.add(this.rig.group);
     this.animator = new CharacterAnimator(this.rig, { trail: this.trail });
 
@@ -37,8 +70,8 @@ export class PlayerView {
     this.trot = 0;
     this.vx = 0;
     this.vz = 0;
-    this.hp = 100;
-    this.stamina = 100;
+    this.hp = classMaxHealth(cls);
+    this.stamina = classMaxStamina(cls);
     this.alive = true;
     this.blocking = false;
     this.aim = 0;
@@ -46,12 +79,13 @@ export class PlayerView {
     this.initialized = false;
     this.deadHandled = false;
     this.activeAttackSeq = null;
-    this.lastSnapshotT = 0;
-    this.lastSnapshotAt = 0;
-    this.lastAttack = null;
     this.flash = 0;
     this.occluded = false;
     this.removed = false;
+    this.ragdoll = null;
+    // Reused per-frame objects (no allocation in update()).
+    this._animCtx = { rot: 0, vx: 0, vz: 0, aim: 0, stamina: 0, health: 0, dodging: false };
+    this._physRec = { id, x: 0, z: 0, active: false };
   }
 
   /** Initial placement (welcome / respawn). */
@@ -68,51 +102,54 @@ export class PlayerView {
   /** Apply authoritative snapshot fields. */
   applySnapshot(p, now) {
     if (!p) return;
+    this._applyFields(p);
+    if (!this.isLocal) this._applyRemoteTarget(p);
+    this._applyRevive(p);
+    this.alive = p.alive;
+    this.blocking = !!p.blk;
+    if (!this.isLocal) this._applyRemoteAction(p, now);
+  }
+
+  _applyFields(p) {
     this.hp = p.hp;
     this.stamina = p.st;
     this.weapon = p.weapon;
-    this.armor = p.armor;
+    if (p.cls) this.cls = p.cls;
     this.aim = p.aim || 0;
     this.dodging = !!p.dodge;
     if (p.id != null) this.slot = p.slot ?? this.slot;
+  }
 
-    // Local movement is predicted, so only remote players are interpolated to snapshot positions.
-    if (!this.isLocal) {
-      this.tx = p.x;
-      this.tz = p.z;
-      this.trot = p.rot;
-      this.snapVx = p.vx || 0;
-      this.snapVz = p.vz || 0;
-      const jump = Math.hypot(this.tx - this.x, this.tz - this.z);
-      if (!this.initialized || jump > 5.5) {
-        this.setPosition(p.x, p.z, p.rot);
-      }
-      this.lastSnapshotT = p.t;
-      this.lastSnapshotAt = now;
+  /** Local movement is predicted, so only remote players interpolate to snapshot positions. */
+  _applyRemoteTarget(p) {
+    this.tx = p.x;
+    this.tz = p.z;
+    this.trot = p.rot;
+    this.snapVx = p.vx || 0;
+    this.snapVz = p.vz || 0;
+    const jump = Math.hypot(this.tx - this.x, this.tz - this.z);
+    if (!this.initialized || jump > 5.5) {
+      this.setPosition(p.x, p.z, p.rot);
     }
+  }
 
-    // Revive transition.
-    if (p.alive && (this.deadHandled || !this.alive)) {
-      this.revive();
-      if (this.isLocal) {
-        this.x = this.tx = p.x;
-        this.z = this.tz = p.z;
-        this.rot = this.trot = p.rot;
-        this.y = groundHeight(p.x, p.z);
-      }
-    }
-    this.alive = p.alive;
-    this.blocking = p.blk;
-
+  _applyRevive(p) {
+    if (!(p.alive && (this.deadHandled || !this.alive))) return;
+    this.revive();
     if (this.isLocal) {
-      return;
+      this.x = this.tx = p.x;
+      this.z = this.tz = p.z;
+      this.rot = this.trot = p.rot;
+      this.y = groundHeight(p.x, p.z);
     }
+  }
 
-    // Remote timers/state.
+  /** Remote swing, death fallback, stun and block timers from the snapshot. */
+  _applyRemoteAction(p, now) {
     if (p.atk) {
       const seq = p.atk.seq;
       if (!this.animator.dead && (this.animator.state !== 'attack' || this.activeAttackSeq !== seq)) {
-        const timing = attackTiming(p.atk.weapon, p.atk.heavy);
+        const timing = classAttackTiming(p.atk.cls || this.cls, p.atk.heavy);
         this.animator.startAttack({
           weapon: p.atk.weapon,
           heavy: p.atk.heavy,
@@ -124,14 +161,12 @@ export class PlayerView {
       }
     }
     if (!p.alive) {
-      if (!this.deadHandled) {
-        // Fallback death if the hit event was missed.
-        this.die(0, 0, 2.2, 1.0);
-      }
+      // Fallback death if the hit event was missed.
+      if (!this.deadHandled) this.die();
       return;
     }
     if (p.stun) {
-      const until = now + 160;
+      const until = now + GAME.stunGraceMs;
       if (this.animator.state !== 'stun' || until > this.animator.stunUntil) {
         this.animator.setStunned(until);
       }
@@ -142,21 +177,19 @@ export class PlayerView {
 
   /** Attack event from the server (accepted swing). */
   onAttackEvent(e, now) {
-    const timing = attackTiming(e.weapon, e.heavy);
+    const timing = classAttackTiming(e.cls || this.cls, e.heavy);
     if (this.isLocal) {
       if (this.animator.state === 'attack' && this.activeAttackSeq === e.seq) {
         // Already predicted locally; align the timing with the server's accepted swing.
         this.animator.attack.timing = timing;
         this.animator.attack.t0 = e.t0;
         this.animator.attack.weaponId = e.weapon;
-        this.lastAttack = { seq: e.seq, t0: e.t0, weapon: e.weapon, heavy: e.heavy };
         return;
       }
     }
     if (this.animator.dead) return;
     this.animator.startAttack({ weapon: e.weapon, heavy: e.heavy, t0: e.t0, aim: e.aim || 0, timing });
     this.activeAttackSeq = e.seq;
-    this.lastAttack = { seq: e.seq, t0: e.t0, weapon: e.weapon, heavy: e.heavy };
   }
 
   onAttackRejected(seq) {
@@ -166,13 +199,17 @@ export class PlayerView {
     }
   }
 
-  onHitReact(dirX, dirZ, strength, now, killed = false) {
-    if (killed) return; // die() is called separately with the final impulse
+  onHitReact(now, until = null, strong = false) {
     if (this.animator.dead) return;
     this.flash = Math.max(this.flash, 0.85);
-    this.animator.hitReact(now, now + GAME.hitReactMs);
+    this.animator.hitReact(now, until, strong);
     this.activeAttackSeq = null;
     this.blocking = false;
+  }
+
+  /** Pause the pose briefly on weapon contact (local and remote both get this). */
+  freezeImpact(now, ms) {
+    if (!this.animator.dead) this.animator.freeze(now, ms);
   }
 
   die() {
@@ -185,11 +222,12 @@ export class PlayerView {
   }
 
   revive() {
+    this.endRagdoll();
     this.animator.revive();
     this.deadHandled = false;
     this.alive = true;
-    this.hp = 100;
-    this.stamina = 100;
+    this.hp = classMaxHealth(this.cls);
+    this.stamina = classMaxStamina(this.cls);
     this.flash = 0;
     this.activeAttackSeq = null;
     this.rig.group.visible = true;
@@ -223,6 +261,43 @@ export class PlayerView {
    */
   update(dt, now, ctx) {
     if (this.removed) return 0;
+    if (this.ragdoll) {
+      const rg = this.ragdoll;
+      this.flash = Math.max(0, this.flash - dt * 5.2);
+      this.rig.setFlash(this.flash * 0.95);
+      if (rg.mode === 'sim') {
+        const rec = rg.physics.ragdolls.get(this.id);
+        if (rec) {
+          for (const { key, body } of rec.bodies) {
+            const d = rg.display.get(key);
+            if (!d) continue;
+            d.pos.set(body.position.x, body.position.y, body.position.z);
+            d.quat.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+          }
+          rg.settled = rec.settled;
+          this._applyRagdollWorld(rg.display);
+        }
+      } else if (rg.targets) {
+        const k = rg.gotPose ? 1 - Math.exp(-dt * 26) : 1;
+        for (let i = 0; i < rg.defs.length; i++) {
+          const arr = rg.targets[i];
+          const d = rg.display.get(rg.defs[i].key);
+          if (!arr || !d) continue;
+          _tv.set(arr[0], arr[1], arr[2]);
+          _tq.set(arr[3], arr[4], arr[5], arr[6]);
+          if (!rg.gotPose) {
+            d.pos.copy(_tv);
+            d.quat.copy(_tq);
+          } else {
+            d.pos.lerp(_tv, k);
+            d.quat.slerp(_tq, k);
+          }
+        }
+        rg.gotPose = true;
+        this._applyRagdollWorld(rg.display);
+      }
+      return 0;
+    }
     if (this.isLocal && ctx) {
       this.x = this.tx = ctx.x;
       this.z = this.tz = ctx.z;
@@ -253,26 +328,193 @@ export class PlayerView {
     }
 
     // The animator keeps running while dead so the death clip plays to its last frame.
-    const rootMotion =
-      this.animator.update(dt, now, {
-        rot: this.rot,
-        vx: this.vx,
-        vz: this.vz,
-        aim: this.isLocal && ctx ? ctx.aim : this.aim,
-        stamina: this.stamina,
-        health: this.hp,
-        dodging: this.isLocal && ctx ? ctx.dodging : this.dodging,
-      }) || 0;
+    const ac = this._animCtx;
+    ac.rot = this.rot;
+    ac.vx = this.vx;
+    ac.vz = this.vz;
+    ac.aim = this.isLocal && ctx ? ctx.aim : this.aim;
+    ac.stamina = this.stamina;
+    ac.health = this.hp;
+    ac.dodging = this.isLocal && ctx ? ctx.dodging : this.dodging;
+    const rootMotion = this.animator.update(dt, now, ac) || 0;
     return rootMotion;
   }
 
-  /** World-space point for nameplates and camera focus. */
-  getHeadPoint() {
-    return new THREE.Vector3(this.x, this.y + 2.05, this.z);
+  // ---- Ragdoll ----------------------------------------------------------
+
+  _boneWorld(key) {
+    const bone = this.rig.bones?.[key];
+    if (!bone) return null;
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    bone.getWorldPosition(pos);
+    bone.getWorldQuaternion(quat);
+    return { pos, quat };
+  }
+
+  /**
+   * Turn the dead fighter into a limp physics body. The room host simulates the fall
+   * (`mode: 'sim'`); other clients follow the poses the host sends (`mode: 'remote'`).
+   * Returns false when the rig has no skeleton (plain fallback death clip is kept).
+   */
+  startRagdoll(physics, info = {}) {
+    if (this.ragdoll) return true;
+    if (!this.rig.bones) return false;
+    const base = {};
+    for (const def of RAGDOLL_LAYOUT) {
+      const world = this._boneWorld(def.bone);
+      if (!world) return false;
+      base[def.key] = world;
+      if (def.end) base[def.key].end = this._boneWorld(def.end);
+    }
+    this.rig.group.updateMatrixWorld(true);
+    // Re-read after the explicit matrix update so the capture is current.
+    for (const def of RAGDOLL_LAYOUT) {
+      const world = this._boneWorld(def.bone);
+      if (world) base[def.key] = { ...world, end: def.end ? this._boneWorld(def.end) : null };
+    }
+
+    const kick = classRagdollKick(info.cls || this.cls, info.heavy, info.reducedMotion);
+    let dirX = Number.isFinite(info.dirX) ? info.dirX : 0;
+    let dirZ = Number.isFinite(info.dirZ) ? info.dirZ : 0;
+    const dl = Math.hypot(dirX, dirZ);
+    if (dl < 1e-4) {
+      dirX = Math.sin(this.rot);
+      dirZ = Math.cos(this.rot);
+    } else {
+      dirX /= dl;
+      dirZ /= dl;
+    }
+    const power = Math.max(0, (Number.isFinite(info.power) ? info.power : 4.4) - 4.4);
+    const reduced = !!info.reducedMotion;
+    const spread = (0.22 + 0.1 * power) * (reduced ? 0.3 : 1);
+    const damping = reduced ? { linear: 0.62, angular: 1.2 } : { linear: 0.34, angular: 0.8 };
+    const rnd = (n) => (Math.random() * 2 - 1) * n;
+
+    const defs = [];
+    const initPose = new Map();
+    const display = new Map();
+    const specBodies = [];
+    for (const def of RAGDOLL_LAYOUT) {
+      const w = base[def.key];
+      initPose.set(def.key, { pos: w.pos.clone(), quat: w.quat.clone() });
+      display.set(def.key, { pos: w.pos.clone(), quat: w.quat.clone() });
+      defs.push({ key: def.key, bone: this.rig.bones[def.bone] });
+      const shapes = [];
+      for (const sh of def.shapes) {
+        if (sh.atEnd && w.end) {
+          shapes.push({
+            type: sh.type,
+            radius: sh.radius,
+            offset: [w.end.pos.x - w.pos.x, w.end.pos.y - w.pos.y, w.end.pos.z - w.pos.z],
+          });
+        } else {
+          shapes.push(sh);
+        }
+      }
+      specBodies.push({
+        key: def.key,
+        pos: [w.pos.x, w.pos.y, w.pos.z],
+        quat: [w.quat.x, w.quat.y, w.quat.z, w.quat.w],
+        mass: def.mass,
+        shapes,
+        velSpread: [rnd(spread), rnd(spread * 0.4), rnd(spread)],
+        spin: [rnd(kick.spin), rnd(kick.spin * 0.6), rnd(kick.spin)],
+      });
+    }
+    const joints = [];
+    for (const [parent, child] of RAGDOLL_JOINTS) {
+      const w = base[child];
+      if (w) joints.push({ parent, child, pivot: [w.pos.x, w.pos.y, w.pos.z] });
+    }
+
+    this.ragdoll = {
+      physics,
+      mode: info.mode === 'sim' ? 'sim' : 'remote',
+      authority: info.mode === 'sim',
+      info,
+      defs,
+      initPose,
+      display,
+      targets: null,
+      gotPose: false,
+      settled: false,
+      sentSettled: false,
+      lastSentAt: 0,
+    };
+
+    if (this.rig.mixer) this.rig.mixer.stopAllAction();
+    if (this.trail) this.trail.clear();
+    this.animator.attack = null;
+    this.animator.dead = true;
+    this.animator.state = 'death';
+    if (this.rig.weaponGroup) this.rig.weaponGroup.visible = false;
+    // A thrown body can leave its standing bounding sphere: skip frustum culling while limp.
+    this.ragdoll.cullMeshes = [];
+    this.rig.group.traverse((o) => {
+      if (o.isMesh) {
+        this.ragdoll.cullMeshes.push([o, o.frustumCulled]);
+        o.frustumCulled = false;
+      }
+    });
+
+    if (this.ragdoll.mode === 'sim') {
+      this.ragdoll.rec = physics.createRagdoll(this.id, {
+        bodies: specBodies,
+        joints,
+        velocity: [dirX * kick.speed, kick.up, dirZ * kick.speed],
+        damping,
+      });
+    } else {
+      this._applyRagdollWorld(this.ragdoll.initPose);
+    }
+    return true;
+  }
+
+  /** Remote clients apply each pose sent by the host; motion is smoothed between poses. */
+  applyRagdollPose(parts, settled = false) {
+    const rg = this.ragdoll;
+    if (!rg || !Array.isArray(parts)) return;
+    rg.targets = parts;
+    if (settled) rg.settled = true;
+  }
+
+  _applyRagdollWorld(poseMap) {
+    const rg = this.ragdoll;
+    if (!rg) return;
+    for (const def of rg.defs) {
+      const p = poseMap.get(def.key);
+      const bone = def.bone;
+      if (!p || !bone || !bone.parent) continue;
+      _mat.compose(p.pos, p.quat, _one);
+      bone.parent.updateWorldMatrix(true, false);
+      _inv.copy(bone.parent.matrixWorld).invert();
+      _mat.premultiply(_inv);
+      _mat.decompose(bone.position, bone.quaternion, _ts);
+    }
+  }
+
+  endRagdoll() {
+    const rg = this.ragdoll;
+    if (!rg) return;
+    if (rg.physics) rg.physics.removeRagdoll(this.id);
+    if (rg.cullMeshes) for (const [mesh, culled] of rg.cullMeshes) mesh.frustumCulled = culled;
+    this.ragdoll = null;
+  }
+
+  /** Display pose for debugging and tests: [x, y, z, qx, qy, qz, qw] per part. */
+  ragdollPose() {
+    const rg = this.ragdoll;
+    if (!rg) return null;
+    return rg.defs.map((def) => {
+      const d = rg.display.get(def.key);
+      return d ? [d.pos.x, d.pos.y, d.pos.z, d.quat.x, d.quat.y, d.quat.z, d.quat.w] : null;
+    });
   }
 
   dispose() {
     this.removed = true;
+    this.endRagdoll();
     this.scene.remove(this.rig.group);
     this.trail.dispose();
     this.rig.dispose();

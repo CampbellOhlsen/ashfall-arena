@@ -1,7 +1,16 @@
 // Camera, HUD diff input and adaptive-resolution methods for Game.
 // Attached to Game.prototype in game.js via Object.assign.
-import * as THREE from 'three';
-import { GAME, WEAPONS, PILLARS, groundHeight, forwardOf, rightOf, clamp } from '../shared/config.js';
+import { GAME, WEAPONS, PILLARS, AIM, groundHeight, forwardOf, rightOf, clamp } from '../shared/config.js';
+
+// Scratch objects reused every frame.
+const _camFwd = { x: 0, z: 0 };
+const _camRight = { x: 0, z: 0 };
+const _camSafe = { x: 0, y: 0, z: 0 };
+
+/** Aim value used when the camera ray is not usable (menu, lobby, camera behind the target). */
+export function aimFallback(camPitch) {
+  return clamp(0.6 - camPitch * 1.9, -1, 1);
+}
 
 export const cameraViewMethods = {
   // -----------------------------------------------------------------------
@@ -49,7 +58,10 @@ export const cameraViewMethods = {
     const x = from.x + dx * t;
     const y = from.y + dy * t;
     const z = from.z + dz * t;
-    return { x, y: Math.max(y, groundHeight(x, z) + 0.35), z };
+    _camSafe.x = x;
+    _camSafe.y = Math.max(y, groundHeight(x, z) + 0.35);
+    _camSafe.z = z;
+    return _camSafe;
   },
 
   // The reticle sits on the camera's centre aim point: a fixed 50% / 50% of the screen.
@@ -72,26 +84,25 @@ export const cameraViewMethods = {
    */
   _updateAimFromCamera(view) {
     const st = this.local;
-    const fallback = () => clamp(0.6 - st.camPitch * 1.9, -1, 1);
     if (!view || !this.camera) {
-      st.aim = fallback();
+      st.aim = aimFallback(st.camPitch);
       return;
     }
     const w = WEAPONS[view.weapon] || WEAPONS.sword;
     const gy = groundHeight(view.x, view.z);
-    const f = forwardOf(st.rot);
+    const f = forwardOf(st.rot, _camFwd);
     const cam = this.camera;
     cam.getWorldDirection(this._tmpV2);
     const denom = this._tmpV2.x * f.x + this._tmpV2.z * f.z;
     if (denom <= 0.05) {
-      st.aim = fallback();
+      st.aim = aimFallback(st.camPitch);
       return;
     }
     const planeX = view.x + f.x * w.range;
     const planeZ = view.z + f.z * w.range;
     const t = ((planeX - cam.position.x) * f.x + (planeZ - cam.position.z) * f.z) / denom;
     const tipY = cam.position.y + this._tmpV2.y * t;
-    st.aim = clamp((tipY - gy - 1.2) / 0.62, -1, 1);
+    st.aim = clamp((tipY - gy - AIM.centerHeight) / AIM.heightScale, -1, 1);
   },
 
   _updateCamera(dt, nowPerf) {
@@ -99,7 +110,7 @@ export const cameraViewMethods = {
     const st = this.local;
     const view = st.id ? this.views.get(st.id) : null;
 
-    // Shake decays independently of camera mode.
+    // Shake and the hit-landing kick decay independently of camera mode.
     st.shake = Math.max(0, st.shake - dt * 1.8);
     let shakeX = 0;
     let shakeY = 0;
@@ -108,73 +119,90 @@ export const cameraViewMethods = {
       shakeX = (Math.random() - 0.5) * s;
       shakeY = (Math.random() - 0.5) * s;
     }
+    st.kickPitch = (st.kickPitch || 0) * Math.exp(-dt * 15);
+    st.kickRoll = (st.kickRoll || 0) * Math.exp(-dt * 13);
+    if (Math.abs(st.kickPitch) < 0.0001) st.kickPitch = 0;
+    if (Math.abs(st.kickRoll) < 0.0001) st.kickRoll = 0;
 
     const hasSession = !!st.id && this.sessionActive;
     const autoCine = hasSession && this.phase === 'ended';
     const cinematic = hasSession && (this.manualCinematic || autoCine);
     this.cinematicActive = cinematic;
 
+    const camInfo = this._camInfo;
     if (!hasSession || this.phase === 'lobby' || (this.phase !== 'playing' && this.phase !== 'ended')) {
-      // Menu/lobby orbit around the arena.
-      const t = this.time;
-      const ang = t * 0.055 + 0.7;
-      const rad = 14.2 + Math.sin(t * 0.09) * 0.9;
-      cam.position.set(Math.sin(ang) * rad, 5.6 + Math.sin(t * 0.12) * 0.6, Math.cos(ang) * rad);
-      cam.lookAt(0, 1.9, 0);
-      cam.fov = 55;
-      cam.updateProjectionMatrix();
-      this.cinematicFocus = 15;
-      return { focus: 15, cinematic: false };
+      return this._menuOrbit(cam, camInfo);
     }
+    if (cinematic) return this._cinematicOrbit(cam, camInfo);
+    return this._followOrbit(cam, camInfo, st, view, shakeX, shakeY);
+  },
 
-    if (cinematic) {
-      // Cinematic orbit around the center of the action.
-      let cx = 0;
-      let cy = 1.2;
-      let cz = 0;
-      let n = 0;
-      for (const p of this.snapshot?.players || []) {
-        const v = this.views.get(p.id);
-        if (!v) continue;
-        if (p.alive || n === 0) {
-          cx += v.x;
-          cz += v.z;
-          cy += groundHeight(v.x, v.z) + 1.1;
-          n++;
-        }
+  /** Menu/lobby orbit around the arena. */
+  _menuOrbit(cam, camInfo) {
+    const t = this.time;
+    const ang = t * 0.055 + 0.7;
+    const rad = 14.2 + Math.sin(t * 0.09) * 0.9;
+    cam.position.set(Math.sin(ang) * rad, 5.6 + Math.sin(t * 0.12) * 0.6, Math.cos(ang) * rad);
+    cam.lookAt(0, 1.9, 0);
+    cam.fov = 55;
+    cam.updateProjectionMatrix();
+    this.cinematicFocus = 15;
+    camInfo.focus = 15;
+    camInfo.cinematic = false;
+    return camInfo;
+  },
+
+  /** Cinematic orbit around the center of the action. */
+  _cinematicOrbit(cam, camInfo) {
+    let cx = 0;
+    let cy = 1.2;
+    let cz = 0;
+    let n = 0;
+    for (const p of this.snapshot?.players || []) {
+      const v = this.views.get(p.id);
+      if (!v) continue;
+      if (p.alive || n === 0) {
+        cx += v.x;
+        cz += v.z;
+        cy += groundHeight(v.x, v.z) + 1.1;
+        n++;
       }
-      if (n > 0) {
-        cx /= n;
-        cz /= n;
-        cy /= n;
-      }
-      const t = this.time;
-      const ang = t * 0.12 + 0.9;
-      const rad = 8.8 + Math.sin(t * 0.13) * 1.1;
-      cam.position.set(cx + Math.sin(ang) * rad, cy + 2.9 + Math.sin(t * 0.19) * 0.55, cz + Math.cos(ang) * rad);
-      // Keep the orbit from clipping into a pillar.
-      const safe = this._collideCamera(this._tmpV.set(cx, cy, cz), cam.position);
-      cam.position.set(safe.x, Math.max(safe.y, cy + 1.2), safe.z);
-      cam.lookAt(cx, cy + 0.25, cz);
-      cam.fov = 46;
-      cam.updateProjectionMatrix();
-      const focus = cam.position.distanceTo(this._tmpV.set(cx, cy + 0.3, cz));
-      return { focus: Math.max(3, focus), cinematic: true };
     }
+    if (n > 0) {
+      cx /= n;
+      cz /= n;
+      cy /= n;
+    }
+    const t = this.time;
+    const ang = t * 0.12 + 0.9;
+    const rad = 8.8 + Math.sin(t * 0.13) * 1.1;
+    cam.position.set(cx + Math.sin(ang) * rad, cy + 2.9 + Math.sin(t * 0.19) * 0.55, cz + Math.cos(ang) * rad);
+    // Keep the orbit from clipping into a pillar.
+    const safe = this._collideCamera(this._tmpV.set(cx, cy, cz), cam.position);
+    cam.position.set(safe.x, Math.max(safe.y, cy + 1.2), safe.z);
+    cam.lookAt(cx, cy + 0.25, cz);
+    cam.fov = 46;
+    cam.updateProjectionMatrix();
+    const focus = cam.position.distanceTo(this._tmpV.set(cx, cy + 0.3, cz));
+    camInfo.focus = Math.max(3, focus);
+    camInfo.cinematic = true;
+    return camInfo;
+  },
 
-    // Third-person follow camera.
+  /** Third-person follow camera. */
+  _followOrbit(cam, camInfo, st, view, shakeX, shakeY) {
     const targetX = view ? view.x : st.x;
     const targetZ = view ? view.z : st.z;
     const gy = groundHeight(targetX, targetZ);
     const target = this._tmpV.set(targetX, gy + 1.5, targetZ);
-    const f = forwardOf(st.camYaw);
-    const r = rightOf(st.camYaw);
+    const f = forwardOf(st.camYaw, _camFwd);
+    const r = rightOf(st.camYaw, _camRight);
     const dist = st.camDist;
     const horiz = Math.cos(st.camPitch) * dist;
     const vert = Math.sin(st.camPitch) * dist;
     const shoulder = 0.42;
     const from = this._tmpV2.set(target.x + r.x * shoulder, target.y, target.z + r.z * shoulder);
-    const desired = new THREE.Vector3(
+    const desired = this._tmpV3.set(
       from.x - f.x * horiz + shakeX,
       from.y + vert + 0.25 + shakeY,
       from.z - f.z * horiz,
@@ -182,11 +210,16 @@ export const cameraViewMethods = {
     const safe = this._collideCamera(from, desired);
     cam.position.set(safe.x, safe.y, safe.z);
     cam.lookAt(target.x + f.x * 1.0 + r.x * shoulder, target.y + 0.12, target.z + f.z * 1.0 + r.z * shoulder);
+    // A landed hit gives the attacker a small downward thump and a hint of roll.
+    if (st.kickPitch) cam.rotateX(st.kickPitch);
+    if (st.kickRoll) cam.rotateZ(st.kickRoll);
     if (cam.fov !== 58) {
       cam.fov = 58;
       cam.updateProjectionMatrix();
     }
-    return { focus: 0, cinematic: false };
+    camInfo.focus = 0;
+    camInfo.cinematic = false;
+    return camInfo;
   },
 
   // -----------------------------------------------------------------------
@@ -205,42 +238,50 @@ export const cameraViewMethods = {
       selfId: st.id,
       hostId: snap?.hostId || null,
       host: !!snap && snap.hostId === st.id,
-      me: {
-        hp: Math.round(st.hp),
-        stamina: Math.round(st.stamina),
-        alive: st.alive,
-        blocking: st.blocking,
-        waiting: !st.alive && this.phase === 'playing',
-        respawnIn: self?.respawnIn || 0,
-        weapon: view?.weapon || self?.weapon || 'sword',
-        armor: view?.armor || self?.armor || 'vanguard',
-        aim: st.aim,
-        dodging: st.dodging,
-        cinematic: this.cinematicActive,
-        manualCinematic: this.manualCinematic,
-      },
+      me: this._buildSelfHud(st, view, self),
       timeLeft: snap?.timeLeft || 0,
       timeLeftMs: snap?.timeLeftMs || 0,
       scoreLimit: snap?.scoreLimit || GAME.scoreLimit,
       roundSeconds: snap?.roundSeconds || GAME.roundSeconds,
-      players: (snap?.players || []).map((p) => ({
-        id: p.id,
-        name: p.name,
-        slot: p.slot,
-        host: p.host,
-        weapon: p.weapon,
-        armor: p.armor,
-        score: p.score,
-        kills: p.kills,
-        deaths: p.deaths,
-        alive: p.alive,
-        hp: p.hp,
-        respawnIn: p.respawnIn,
-      })),
+      players: (snap?.players || []).map((p) => this._buildPlayerHud(p)),
       winnerId: snap?.winnerId ?? null,
       isDraw: !!snap?.isDraw,
       stats: this.showStats ? this.stats : null,
       statsVisible: this.showStats,
+    };
+  },
+
+  _buildSelfHud(st, view, self) {
+    return {
+      hp: Math.round(st.hp),
+      stamina: Math.round(st.stamina),
+      alive: st.alive,
+      blocking: st.blocking,
+      waiting: !st.alive && this.phase === 'playing',
+      respawnIn: self?.respawnIn || 0,
+      cls: view?.cls || self?.cls || 'duelist',
+      weapon: view?.weapon || self?.weapon || 'sword',
+      aim: st.aim,
+      dodging: st.dodging,
+      cinematic: this.cinematicActive,
+      manualCinematic: this.manualCinematic,
+    };
+  },
+
+  _buildPlayerHud(p) {
+    return {
+      id: p.id,
+      name: p.name,
+      slot: p.slot,
+      host: p.host,
+      cls: p.cls,
+      weapon: p.weapon,
+      score: p.score,
+      kills: p.kills,
+      deaths: p.deaths,
+      alive: p.alive,
+      hp: p.hp,
+      respawnIn: p.respawnIn,
     };
   },
 
@@ -252,42 +293,53 @@ export const cameraViewMethods = {
     this.ui.updateHud?.(this._hudState);
   },
 
-  _updateStats(rawDt, nowPerf) {
+  /** Push one frame time into the ring buffer and return the 60-frame average (ms). */
+  _sampleFrameTime(rawDt) {
     // Use the real (unclamped) frame time so the readout and adaptive controller
     // see real hitches instead of the simulation's 50 ms clamp.
     const ms = Math.min(Math.max(rawDt, 0.0001) * 1000, 2000);
-    this.frameTimes.push(ms);
-    if (this.frameTimes.length > 60) this.frameTimes.shift();
-    const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
+    // Fixed ring buffer: no push/shift/reduce garbage every frame.
+    if (this._ftN === 60) this._ftSum -= this._ft[this._ftI];
+    else this._ftN += 1;
+    this._ft[this._ftI] = ms;
+    this._ftSum += ms;
+    this._ftI = (this._ftI + 1) % 60;
+    return this._ftSum / this._ftN;
+  },
+
+  /** Adaptive resolution. The render scale only changes while no round is live
+   *  (lobby, menu) and never mid-fight: resizing the canvas or a render target
+   *  during play clears the drawing buffer and makes the frame flash black. */
+  _updateAdaptiveResolution(avg) {
+    if (this.phase === 'playing' || this.cinematicActive || this._ftN < 60) return;
+    if (avg > 26) {
+      this._slowFrames = (this._slowFrames || 0) + 1;
+      this._fastFrames = 0;
+    } else if (avg < 15 && this.renderScale < 1) {
+      this._fastFrames = (this._fastFrames || 0) + 1;
+      this._slowFrames = 0;
+    } else {
+      this._slowFrames = 0;
+      this._fastFrames = 0;
+    }
+    if (this._slowFrames > 45) {
+      this._slowFrames = 0;
+      this._setRenderScale(this.renderScale * 0.85);
+    } else if (this._fastFrames > 120) {
+      this._fastFrames = 0;
+      this._setRenderScale(this.renderScale * 1.12);
+    }
+  },
+
+  _updateStats(rawDt, nowPerf) {
+    const avg = this._sampleFrameTime(rawDt);
     this.stats.fps = avg > 0 ? 1000 / avg : 0;
     this.stats.ms = avg;
     this.stats.pixelRatio = this.pixelRatio;
     this.stats.views = this.views.size;
     this.stats.bodies = this.physics.world.bodies.length;
     this.stats.drops = this.physics.drops.length;
-
-    // Adaptive resolution. The render scale only changes while no round is live
-    // (lobby, menu) and never mid-fight: resizing the canvas or a render target
-    // during play clears the drawing buffer and makes the frame flash black.
-    if (this.phase !== 'playing' && !this.cinematicActive && this.frameTimes.length >= 60) {
-      if (avg > 26) {
-        this._slowFrames = (this._slowFrames || 0) + 1;
-        this._fastFrames = 0;
-      } else if (avg < 15 && this.renderScale < 1) {
-        this._fastFrames = (this._fastFrames || 0) + 1;
-        this._slowFrames = 0;
-      } else {
-        this._slowFrames = 0;
-        this._fastFrames = 0;
-      }
-      if (this._slowFrames > 45) {
-        this._slowFrames = 0;
-        this._setRenderScale(this.renderScale * 0.85);
-      } else if (this._fastFrames > 120) {
-        this._fastFrames = 0;
-        this._setRenderScale(this.renderScale * 1.12);
-      }
-    }
+    this._updateAdaptiveResolution(avg);
 
     if (nowPerf - this.lastStatsAt > 250) {
       this.lastStatsAt = nowPerf;

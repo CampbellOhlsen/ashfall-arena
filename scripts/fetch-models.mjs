@@ -1,9 +1,13 @@
-// Downloads the KayKit Adventurers fighter models (CC0 1.0, Kay Lousberg) into
-// public/models/ before the Vite build. The GLB files are binary and are kept out of
-// the repository; see CREDITS.md for the source, author and licence.
+// Downloads the KayKit fighter models and animation clips (CC0 1.0, Kay Lousberg)
+// into public/models/ before the Vite build. The GLB files are binary and are kept
+// out of the repository; see CREDITS.md for the source, author and licence.
 // A missing model is not fatal: the game falls back to a simple stand-in fighter.
+//
+// Source: KayKit Adventurers 2.0 + KayKit Character Animations 1.1, from the
+// Complete KayKit Collection v6 (CC0), pinned to one commit of the public mirror
+// below and checked by exact file size.
 import { createWriteStream } from 'node:fs';
-import { mkdir, stat, unlink } from 'node:fs/promises';
+import { mkdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
@@ -11,15 +15,25 @@ import { Readable } from 'node:stream';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = join(ROOT, 'public', 'models');
-// Pinned to the pack's v1.0 snapshot on GitHub.
-const COMMIT = '672074b73ba276876a19e8816ecdc5241817ab47';
-const BASE = `https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/${COMMIT}/addons/kaykit_character_pack_adventures/Characters/gltf`;
+const COMMIT = 'af08a62d3669370ec4636ae6314b38cdcd5dd759';
+const REPO = 'GeorgeQLe/assets-kaykit-3d-characters';
+const BASE = `https://raw.githubusercontent.com/${REPO}/${COMMIT}`;
+const ADVENTURERS = `${BASE}/assets/kaykit/adventurers-2.0/Characters/gltf`;
+const ANIMS = `${BASE}/assets/kaykit/character-animations-1.1/Animations/gltf/Rig_Medium`;
+const LICENSE_URL = `${BASE}/LICENSES/KayKit-CC0-License.txt`;
 
-// name -> expected size in bytes (used to detect a cut-off download)
+// name -> { url, size } in bytes (size detects a cut-off download)
 const FILES = {
-  'Knight.glb': 3659532,
-  'Barbarian.glb': 3613268,
-  'Rogue.glb': 3616284,
+  // Class models (KayKit Adventurers 2.0, free tier)
+  'Rogue.glb': { url: `${ADVENTURERS}/Rogue.glb`, size: 409188 },
+  'Barbarian.glb': { url: `${ADVENTURERS}/Barbarian.glb`, size: 386648 },
+  'Rogue_Hooded.glb': { url: `${ADVENTURERS}/Rogue_Hooded.glb`, size: 381432 },
+  'Knight.glb': { url: `${ADVENTURERS}/Knight.glb`, size: 341688 },
+  // Shared animation clips (KayKit Character Animations 1.1, Rig_Medium)
+  'Rig_Medium_General.glb': { url: `${ANIMS}/Rig_Medium_General.glb`, size: 828240 },
+  'Rig_Medium_MovementBasic.glb': { url: `${ANIMS}/Rig_Medium_MovementBasic.glb`, size: 689624 },
+  'Rig_Medium_MovementAdvanced.glb': { url: `${ANIMS}/Rig_Medium_MovementAdvanced.glb`, size: 719628 },
+  'Rig_Medium_CombatMelee.glb': { url: `${ANIMS}/Rig_Medium_CombatMelee.glb`, size: 999416 },
 };
 
 async function existsWithSize(path, size) {
@@ -31,13 +45,12 @@ async function existsWithSize(path, size) {
   }
 }
 
-async function fetchOne(name, size) {
+async function fetchOne(name, { url, size }) {
   const dest = join(OUT_DIR, name);
   if (await existsWithSize(dest, size)) {
     console.log(`[models] ${name} already present`);
     return true;
   }
-  const url = `${BASE}/${name}`;
   console.log(`[models] downloading ${name}`);
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(60000) });
@@ -55,7 +68,13 @@ async function fetchOne(name, size) {
 
 await mkdir(OUT_DIR, { recursive: true });
 let ok = 0;
-for (const [name, size] of Object.entries(FILES)) {
-  if (await fetchOne(name, size)) ok++;
+for (const [name, info] of Object.entries(FILES)) {
+  if (await fetchOne(name, info)) ok++;
 }
-console.log(`[models] ${ok}/${Object.keys(FILES).length} fighter models ready`);
+try {
+  const res = await fetch(LICENSE_URL, { signal: AbortSignal.timeout(30000) });
+  if (res.ok) await writeFile(join(OUT_DIR, 'KAYKIT-LICENSE.txt'), await res.text());
+} catch {
+  /* the licence text is already kept in the repository copy of public/models */
+}
+console.log(`[models] ${ok}/${Object.keys(FILES).length} model files ready`);

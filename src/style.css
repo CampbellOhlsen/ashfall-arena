@@ -136,7 +136,7 @@ kbd {
 
 .loading-title {
   font-family: var(--display);
-  font-size: clamp(48px, 8vw, 92px);
+  font-size: clamp(34px, 6vw, 72px);
   line-height: 0.9;
   letter-spacing: 0.08em;
   margin: 10px 0 12px;
@@ -363,7 +363,7 @@ input[type="text"]:focus {
   margin: 8px 0 0;
   font-family: var(--display);
   font-weight: 700;
-  font-size: clamp(66px, 9.2vw, 138px);
+  font-size: clamp(46px, 6.2vw, 96px);
   line-height: 0.84;
   letter-spacing: 0.035em;
   background: linear-gradient(180deg, #fff8e9 0%, #f1d5a1 38%, #b8813f 100%);
@@ -440,13 +440,19 @@ input[type="text"]:focus {
   animation: fadeUp 0.7s 0.08s ease-out both;
 }
 
-.weapon-grid {
+/* Class cards show a full stat line and tagline, so let them wrap on narrow panels. */
+.class-card .w-stats,
+.class-card .w-tag {
+  white-space: normal;
+}
+
+.class-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 9px;
 }
 
-.weapon-card {
+.class-card {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr);
   grid-template-rows: auto auto auto;
@@ -462,19 +468,19 @@ input[type="text"]:focus {
   transition: transform 0.14s, border-color 0.14s, background 0.14s, box-shadow 0.14s;
 }
 
-.weapon-card:hover:not(:disabled) {
+.class-card:hover:not(:disabled) {
   transform: translateY(-1px);
   border-color: rgba(99, 220, 255, 0.42);
   background: rgba(14, 25, 35, 0.8);
 }
 
-.weapon-card.selected {
+.class-card.selected {
   border-color: rgba(231, 184, 106, 0.85);
   background: linear-gradient(145deg, rgba(74, 53, 25, 0.6), rgba(12, 17, 24, 0.8));
   box-shadow: 0 0 0 1px rgba(231, 184, 106, 0.22), 0 10px 26px rgba(0, 0, 0, 0.35);
 }
 
-.weapon-card:disabled {
+.class-card:disabled {
   opacity: 0.42;
   cursor: not-allowed;
 }
@@ -521,92 +527,39 @@ input[type="text"]:focus {
   text-overflow: ellipsis;
 }
 
-.weapon-grid.compact .weapon-card {
+.class-grid.compact .class-card {
   grid-template-columns: 28px minmax(0, 1fr);
   padding: 8px 9px;
 }
 
-.weapon-grid.compact .w-tag {
+.class-grid.compact .w-tag {
   display: none;
 }
 
-.weapon-grid.compact .w-icon {
+.class-grid.compact .w-icon {
   width: 28px;
   height: 28px;
   border-radius: 8px;
 }
 
-.weapon-grid.compact .w-icon svg {
+.class-grid.compact .w-icon svg {
   width: 20px;
   height: 20px;
 }
 
-.weapon-grid.compact .w-name {
+.class-grid.compact .w-name {
   font-size: 15px;
 }
 
-.weapon-grid.compact .w-stats {
+.class-grid.compact .w-stats {
   font-size: 10px;
 }
 
-.armor-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.armor-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 9px;
-  text-align: left;
-  color: var(--ink);
-  background: rgba(8, 12, 18, 0.6);
-  border: 1px solid var(--line-soft);
-  border-radius: 11px;
-  cursor: pointer;
-  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
-}
-
-.armor-chip:hover:not(:disabled) {
-  border-color: rgba(99, 220, 255, 0.4);
-}
-
-.armor-chip.selected {
-  border-color: rgba(99, 220, 255, 0.72);
-  background: rgba(25, 62, 80, 0.45);
-  box-shadow: 0 0 0 1px rgba(99, 220, 255, 0.15);
-}
-
-.armor-chip:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.armor-swatch {
-  flex: none;
-  width: 15px;
-  height: 18px;
-  background: var(--sw, #a9b2bd);
-  clip-path: polygon(50% 0, 100% 18%, 88% 76%, 50% 100%, 12% 76%, 0 18%);
-  filter: drop-shadow(0 0 4px rgba(0, 0, 0, 0.6));
-}
-
-.armor-chip .armor-name {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 700;
-  line-height: 1.2;
-  color: #e9eef5;
-}
-
-.armor-chip small {
-  display: block;
-  margin-top: 1px;
-  font-size: 9.5px;
-  line-height: 1.25;
-  color: var(--muted);
+.credits-line {
+  margin: 10px 0 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #66717f;
 }
 
 .join-row {
@@ -1773,6 +1726,19 @@ input[type="text"]:focus {
     align-items: flex-start;
   }
 
+  #lobby {
+    align-items: flex-start;
+    padding: 16px 14px;
+  }
+
+  .lobby-wrap {
+    width: 100%;
+  }
+
+  .lobby-panel {
+    padding: 18px 16px 16px;
+  }
+
   .landing-wrap {
     grid-template-columns: 1fr;
     padding: 18px 0 30px;
@@ -1784,7 +1750,12 @@ input[type="text"]:focus {
   }
 
   .logo {
-    font-size: clamp(58px, 16vw, 96px);
+    font-size: clamp(40px, 12vw, 76px);
+  }
+
+  .room-head .eyebrow {
+    letter-spacing: 0.2em;
+    white-space: nowrap;
   }
 
   .lobby-grid {

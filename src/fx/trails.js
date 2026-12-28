@@ -1,4 +1,6 @@
 // Procedural weapon trail: a ribbon of recent blade samples, additive and HDR so bloom catches it.
+// Samples live in a fixed ring buffer, so adding a sample and updating the ribbon never
+// allocates objects or shifts arrays during a swing.
 import * as THREE from 'three';
 
 const MAX_SAMPLES = 26;
@@ -6,7 +8,16 @@ const LIFE = 0.17;
 
 export class WeaponTrail {
   constructor(scene, colorHex = 0x9fe8ff) {
-    this.samples = [];
+    // Ring buffer: `head` is the newest sample, `count` the number of live samples.
+    this.head = 0;
+    this.count = 0;
+    this.bx = new Float32Array(MAX_SAMPLES);
+    this.by = new Float32Array(MAX_SAMPLES);
+    this.bz = new Float32Array(MAX_SAMPLES);
+    this.tx = new Float32Array(MAX_SAMPLES);
+    this.ty = new Float32Array(MAX_SAMPLES);
+    this.tz = new Float32Array(MAX_SAMPLES);
+    this.st = new Float32Array(MAX_SAMPLES);
     this.life = LIFE;
     this.time = 0;
     const vertCount = MAX_SAMPLES * 2;
@@ -60,40 +71,54 @@ export class WeaponTrail {
     scene.add(this.mesh);
   }
 
-  addSample(baseWorld, tipWorld, time) {
-    this.samples.unshift({ bx: baseWorld.x, by: baseWorld.y, bz: baseWorld.z, tx: tipWorld.x, ty: tipWorld.y, tz: tipWorld.z, t: time });
-    if (this.samples.length > MAX_SAMPLES) this.samples.length = MAX_SAMPLES;
+  addSample(bx, by, bz, tx, ty, tz, time) {
+    this.head = (this.head + MAX_SAMPLES - 1) % MAX_SAMPLES;
+    this.bx[this.head] = bx;
+    this.by[this.head] = by;
+    this.bz[this.head] = bz;
+    this.tx[this.head] = tx;
+    this.ty[this.head] = ty;
+    this.tz[this.head] = tz;
+    this.st[this.head] = time;
+    if (this.count < MAX_SAMPLES) this.count += 1;
+  }
+
+  _idx(i) {
+    return (this.head + i) % MAX_SAMPLES;
   }
 
   update(time) {
     this.time = time;
-    // Age out old samples.
-    while (this.samples.length && time - this.samples[this.samples.length - 1].t > this.life) {
-      this.samples.pop();
+    // Age out old samples from the oldest end.
+    while (this.count > 0 && time - this.st[this._idx(this.count - 1)] > this.life) {
+      this.count -= 1;
     }
-    while (this.samples.length && time - this.samples[0].t > this.life * 1.3) {
-      this.samples.shift();
+    // Drop a stale newest sample (for example after a pause).
+    while (this.count > 0 && time - this.st[this.head] > this.life * 1.3) {
+      this.head = (this.head + 1) % MAX_SAMPLES;
+      this.count -= 1;
     }
-    const n = this.samples.length;
+    const n = this.count;
     if (n < 2) {
       this.geometry.setDrawRange(0, 0);
       this.mesh.visible = false;
       return;
     }
+    const headTime = this.st[this.head];
+    const head = Math.min(1, (time - headTime) / 0.045 + 0.25);
     for (let i = 0; i < n; i++) {
-      const s = this.samples[i];
-      const age = Math.max(0, time - s.t);
+      const k = (this.head + i) % MAX_SAMPLES;
+      const age = Math.max(0, time - this.st[k]);
       const f = Math.max(0, 1 - age / this.life);
       const a = f * f * (3 - 2 * f);
       const o = i * 6;
-      this.positions[o] = s.bx;
-      this.positions[o + 1] = s.by;
-      this.positions[o + 2] = s.bz;
-      this.positions[o + 3] = s.tx;
-      this.positions[o + 4] = s.ty;
-      this.positions[o + 5] = s.tz;
+      this.positions[o] = this.bx[k];
+      this.positions[o + 1] = this.by[k];
+      this.positions[o + 2] = this.bz[k];
+      this.positions[o + 3] = this.tx[k];
+      this.positions[o + 4] = this.ty[k];
+      this.positions[o + 5] = this.tz[k];
       // Ramp the newest sample in quickly so the head of the trail is bright.
-      const head = Math.min(1, (time - this.samples[0].t) / 0.045 + 0.25);
       this.alphas[i * 2] = a * 0.55 * head;
       this.alphas[i * 2 + 1] = a * head;
     }
@@ -104,7 +129,8 @@ export class WeaponTrail {
   }
 
   clear() {
-    this.samples.length = 0;
+    this.count = 0;
+    this.head = 0;
     this.geometry.setDrawRange(0, 0);
     this.mesh.visible = false;
   }

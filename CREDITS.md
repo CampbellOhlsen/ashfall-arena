@@ -2,42 +2,59 @@
 
 ## Fighter models and animations
 
-The three fighter characters are real rigged 3D models with built-in animation clips.
-All three come from one pack, so they share the same low-poly style, skeleton and
-animation set.
+Each of the four fighter classes has its own real rigged 3D warrior model. All four
+models come from the free edition of KayKit Adventurers 2.0, and all animation clips
+come from KayKit Character Animations 1.1. Both packs are by Kay Lousberg and use the
+same Rig_Medium skeleton, so the four fighters share one style, scale and animation set.
+No model is AI-made and no model is a rip.
 
-| Game armor set | Model file | Character |
-| --- | --- | --- |
-| Vanguard (light) | `Rogue.glb` | Rogue |
-| Sentinel (medium) | `Barbarian.glb` | Barbarian |
-| Ironclad (heavy) | `Knight.glb` | Knight |
+| Class | Model file | Character | Author | Licence |
+| --- | --- | --- | --- | --- |
+| Duelist | `Rogue.glb` | Rogue | Kay Lousberg (KayKit) | CC0 1.0 |
+| Raider | `Barbarian.glb` | Barbarian | Kay Lousberg (KayKit) | CC0 1.0 |
+| Warden | `Rogue_Hooded.glb` | Rogue (hooded) | Kay Lousberg (KayKit) | CC0 1.0 |
+| Juggernaut | `Knight.glb` | Knight | Kay Lousberg (KayKit) | CC0 1.0 |
 
-- **Pack:** KayKit - Character Pack : Adventurers (v1.0)
-- **Author:** Kay Lousberg (https://www.kaylousberg.com)
-- **Source:** https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0
-  (also published at https://kaylousberg.itch.io/kaykit-adventurers)
-- **Licence:** Creative Commons Zero 1.0 Universal (CC0 1.0), public domain.
-  Free for personal and commercial use. No attribution required (credit is given here
-  as a courtesy). Licence text kept at `public/models/KAYKIT-LICENSE.txt`.
-- **Files used:** `Knight.glb`, `Barbarian.glb`, `Rogue.glb`, taken from
-  `addons/kaykit_character_pack_adventures/Characters/gltf/` at commit
-  `672074b73ba276876a19e8816ecdc5241817ab47`.
+### Source packs
 
-### Animations used (from the same pack)
+- **Character models: KayKit - Character Pack : Adventurers 2.0 (free edition)**
+  - Author: Kay Lousberg (https://www.kaylousberg.com)
+  - Source: https://kaylousberg.itch.io/kaykit-adventurers
+    (pack page: https://kaylousberg.com/game-assets/characters-adventurers)
+  - Licence: Creative Commons Zero 1.0 Universal (CC0 1.0). Free for personal and
+    commercial use. The author asks that unmodified copies are not resold or claimed
+    as your own. Credit is given here.
+  - Files used: `Rogue.glb`, `Barbarian.glb`, `Rogue_Hooded.glb`, `Knight.glb`
+- **Animations: KayKit - Character Animations 1.1 (Rig_Medium, free edition)**
+  - Author: Kay Lousberg (https://www.kaylousberg.com)
+  - Source: https://kaylousberg.itch.io/kaykit-character-animations
+  - Licence: Creative Commons Zero 1.0 Universal (CC0 1.0).
+  - Files used: `Rig_Medium_General.glb`, `Rig_Medium_MovementBasic.glb`,
+    `Rig_Medium_MovementAdvanced.glb`, `Rig_Medium_CombatMelee.glb`
+- **Download mirror (both packs):** https://github.com/GeorgeQLe/assets-kaykit-3d-characters
+  (The Complete KayKit Collection v6, licence CC0-1.0, sourced from Kay Lousberg.
+  Downloaded from commit `af08a62d3669370ec4636ae6314b38cdcd5dd759`, paths
+  `assets/kaykit/adventurers-2.0/Characters/gltf/` and
+  `assets/kaykit/character-animations-1.1/Animations/gltf/Rig_Medium/`.)
+- **Licence text:** `public/models/KAYKIT-LICENSE.txt` (CC0 deed and collection notice,
+  https://creativecommons.org/publicdomain/zero/1.0/).
 
-`Idle`, `Walking_A`, `Walking_Backwards`, `Running_A`, `Running_Strafe_Left`,
-`Running_Strafe_Right`, `1H_Melee_Attack_Chop`, `1H_Melee_Attack_Slice_Diagonal`,
-`1H_Melee_Attack_Slice_Horizontal`, `1H_Melee_Attack_Stab`, `2H_Melee_Attack_Chop`,
-`2H_Melee_Attack_Slice`, `2H_Melee_Attack_Stab`, `Blocking`, `Block_Hit`, `Hit_A`,
-`Hit_B`, `Dodge_Forward`, `Dodge_Backward`, `Dodge_Left`, `Dodge_Right`, `Death_A`.
+### Animations used (from KayKit Character Animations 1.1)
+
+`Idle_A`, `Walking_A`, `Walking_Backwards`, `Running_A`, `Running_Strafe_Left`,
+`Running_Strafe_Right`, `Melee_1H_Attack_Chop`, `Melee_1H_Attack_Slice_Diagonal`,
+`Melee_1H_Attack_Slice_Horizontal`, `Melee_1H_Attack_Stab`, `Melee_2H_Attack_Chop`,
+`Melee_2H_Attack_Slice`, `Melee_2H_Attack_Stab`, `Melee_Blocking`, `Melee_Block_Hit`,
+`Hit_A`, `Hit_B`, `Dodge_Forward`, `Dodge_Backward`, `Dodge_Left`, `Dodge_Right`,
+`Death_A`.
 
 ### How the models are shipped
 
 The `.glb` files are binary and are not committed to the repository. The build script
 `scripts/fetch-models.mjs` (run automatically by `npm run build` through `prebuild`)
-downloads the three files from the pinned source above into `public/models/`. If a
-download fails or a file is missing, the game uses a simple built-in stand-in fighter
-so it still runs.
+downloads the eight files from the pinned mirror commit above into `public/models/`
+and checks each file size. If a download fails or a file is missing, the game uses a
+simple built-in stand-in fighter so it still runs.
 
 ## Music and sound effects
 
@@ -77,8 +94,8 @@ the top-right corner (and the saved `ashfall.audio.muted` preference) controls m
 
 ## Weapons, arena, textures and effects
 
-All weapon meshes, the arena, procedural textures, shaders, particles and the UI are
-built in code in this repository and have no outside asset sources.
+All held weapon meshes, the arena, procedural textures, shaders, particles and the UI
+are built in code in this repository and have no outside asset sources.
 
 ## Libraries
 

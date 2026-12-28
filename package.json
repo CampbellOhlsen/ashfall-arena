@@ -12,7 +12,8 @@
     "prebuild": "node scripts/fetch-models.mjs && node scripts/fetch-audio.mjs",
     "build": "vite build",
     "start": "NODE_ENV=production node server.js",
-    "preview": "NODE_ENV=production node server.js"
+    "preview": "NODE_ENV=production node server.js",
+    "test": "node --test scripts/*.test.mjs"
   },
   "dependencies": {
     "cannon-es": "^0.20.0",

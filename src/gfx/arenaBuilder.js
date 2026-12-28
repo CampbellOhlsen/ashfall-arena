@@ -6,15 +6,9 @@ import * as THREE from 'three';
 import { CSM } from 'three/addons/csm/CSM.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { PILLARS, ARENA, baseGround, groundHeight } from '../shared/config.js';
-import { repeatSet } from './textures.js';
+import { PILLARS, ARENA, baseGround, groundHeight, smoothstep } from '../shared/config.js';
 import { createLitMaterial } from './materials.js';
 import { buildRuneMaterial } from './shaderGraph.js';
-
-function smoothstep(a, b, x) {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-}
 
 function colorizeGeometry(geometry, fn) {
   const pos = geometry.attributes.position;
@@ -407,12 +401,8 @@ function buildGrassGeometry() {
   return geo;
 }
 
-export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {}) {
-  const low = tier === 'low';
-  const group = new THREE.Group();
-  group.name = 'arena';
-  scene.add(group);
-
+/** Background, fog, image-based lighting, hemisphere fill and the cascaded sun/moon shadows. */
+function createAtmosphere(scene, renderer, camera, low) {
   // Atmosphere ------------------------------------------------------------
   scene.background = new THREE.Color(0x070b12);
   scene.fog = new THREE.FogExp2(0x101a24, 0.021);
@@ -458,15 +448,17 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
     l.shadow.radius = 2;
   }
   csm.updateFrustums();
+  return { csm, moonDir };
+}
 
-  const lit = (params, opts) => createLitMaterial(params, csm, { lite: low, ...opts });
-
+/** Shared arena materials. Tiling is baked into geometry UVs (scaleUV) so every
+ *  material can use the shared library textures directly. */
+function createArenaMaterials(lib, lit) {
   // Shared materials ------------------------------------------------------
-  const groundMaps = repeatSet(lib.floor, 8, 8);
   const groundMat = lit({
-    map: groundMaps.map,
-    normalMap: groundMaps.normalMap,
-    roughnessMap: groundMaps.roughnessMap,
+    map: lib.floor.map,
+    normalMap: lib.floor.normalMap,
+    roughnessMap: lib.floor.roughnessMap,
     normalScale: new THREE.Vector2(1.15, 1.15),
     roughness: 1.0,
     metalness: 0.0,
@@ -487,93 +479,103 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
     envMapIntensity: 0.3,
   });
 
-  const daisMaps = repeatSet(lib.floor, 2.6, 2.6);
   const daisTopMat = lit({
-    map: daisMaps.map,
-    normalMap: daisMaps.normalMap,
-    roughnessMap: daisMaps.roughnessMap,
+    map: lib.floor.map,
+    normalMap: lib.floor.normalMap,
+    roughnessMap: lib.floor.roughnessMap,
     normalScale: new THREE.Vector2(1.0, 1.0),
     roughness: 1.0,
     metalness: 0.0,
     color: 0xbfc2c6,
     envMapIntensity: 0.35,
   });
-  const daisSideMaps = repeatSet(lib.wall, 9, 1);
   const daisSideMat = lit({
-    map: daisSideMaps.map,
-    normalMap: daisSideMaps.normalMap,
-    roughnessMap: daisSideMaps.roughnessMap,
+    map: lib.wall.map,
+    normalMap: lib.wall.normalMap,
+    roughnessMap: lib.wall.roughnessMap,
     normalScale: new THREE.Vector2(0.9, 0.9),
     roughness: 1.0,
     metalness: 0.0,
     color: 0x9a9da2,
     envMapIntensity: 0.3,
   });
-  const woodMaps = repeatSet(lib.wood, 1, 1);
-  void woodMaps;
-  const ironMaps = repeatSet(lib.metal, 1, 1);
   const ironMat = lit({
-    map: ironMaps.map,
-    normalMap: ironMaps.normalMap,
-    roughnessMap: ironMaps.roughnessMap,
+    map: lib.metal.map,
+    normalMap: lib.metal.normalMap,
+    roughnessMap: lib.metal.roughnessMap,
     color: 0x3b302a,
     metalness: 0.85,
     roughness: 0.9,
     envMapIntensity: 0.7,
   });
-  const rubbleMaps = repeatSet(lib.wall, 0.5, 0.5);
   const rubbleMat = lit({
-    map: rubbleMaps.map,
-    normalMap: rubbleMaps.normalMap,
-    roughnessMap: rubbleMaps.roughnessMap,
+    map: lib.wall.map,
+    normalMap: lib.wall.normalMap,
+    roughnessMap: lib.wall.roughnessMap,
     normalScale: new THREE.Vector2(1.3, 1.3),
     color: 0x8d8d8a,
     roughness: 1.0,
     metalness: 0.0,
     envMapIntensity: 0.3,
   });
+  return { groundMat, stoneMat, daisTopMat, daisSideMat, ironMat, rubbleMat };
+}
 
+/** Baked vertex colour for a ground point: pillar AO, dais/rim creases and torch bounce. */
+function groundColor(x, z, torchPillars) {
+  let ao = 1.0;
+  for (const p of PILLARS) {
+    const d = Math.hypot(x - p.x, z - p.z);
+    ao *= 0.55 + 0.45 * smoothstep(p.r + 0.35, p.r + 2.7, d);
+  }
+  const r = Math.hypot(x, z);
+  // Crease AO around the dais base and where the floor meets the outer ruins.
+  ao *= 0.72 + 0.28 * smoothstep(3.5, 5.2, r);
+  ao *= 0.78 + 0.22 * smoothstep(18.6, 23.2, r);
+  // Baked warm bounce under torches, and a cool tint in shadowed corners.
+  let warm = 0;
+  for (const p of torchPillars) {
+    const d = Math.hypot(x - p.x, z - p.z);
+    warm += Math.pow(Math.max(0, 1 - d / 7.5), 2.0);
+  }
+  warm = Math.min(1.25, warm);
+  ao *= 0.93 + 0.07 * Math.sin(x * 0.7 + z * 0.4);
+  return [
+    Math.min(1.18, ao * (0.87 + warm * 0.36)),
+    Math.min(1.12, ao * (0.9 + warm * 0.22)),
+    Math.min(1.12, ao * (0.97 + warm * 0.07)),
+  ];
+}
+
+/** The uneven flagstone floor with baked AO vertex colours. */
+function buildGroundMesh(low, groundMat) {
   // Ground ---------------------------------------------------------------
   const gSeg = low ? 88 : 144;
   const groundGeo = new THREE.PlaneGeometry(ARENA.groundSize, ARENA.groundSize, gSeg, gSeg);
   groundGeo.rotateX(-Math.PI / 2);
-  {
-    const pos = groundGeo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
-    const torchPillars = PILLARS.filter((p) => p.torch);
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      pos.setY(i, baseGround(x, z));
-      let ao = 1.0;
-      for (const p of PILLARS) {
-        const d = Math.hypot(x - p.x, z - p.z);
-        ao *= 0.55 + 0.45 * smoothstep(p.r + 0.35, p.r + 2.7, d);
-      }
-      const r = Math.hypot(x, z);
-      // Crease AO around the dais base and where the floor meets the outer ruins.
-      ao *= 0.72 + 0.28 * smoothstep(3.5, 5.2, r);
-      ao *= 0.78 + 0.22 * smoothstep(18.6, 23.2, r);
-      // Baked warm bounce under torches, and a cool tint in shadowed corners.
-      let warm = 0;
-      for (const p of torchPillars) {
-        const d = Math.hypot(x - p.x, z - p.z);
-        warm += Math.pow(Math.max(0, 1 - d / 7.5), 2.0);
-      }
-      warm = Math.min(1.25, warm);
-      ao *= 0.93 + 0.07 * Math.sin(x * 0.7 + z * 0.4);
-      colors[i * 3] = Math.min(1.18, ao * (0.87 + warm * 0.36));
-      colors[i * 3 + 1] = Math.min(1.12, ao * (0.9 + warm * 0.22));
-      colors[i * 3 + 2] = Math.min(1.12, ao * (0.97 + warm * 0.07));
-    }
-    groundGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    groundGeo.computeVertexNormals();
+  scaleUV(groundGeo, 8, 8);
+  const pos = groundGeo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const torchPillars = PILLARS.filter((p) => p.torch);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    pos.setY(i, baseGround(x, z));
+    const c = groundColor(x, z, torchPillars);
+    colors[i * 3] = c[0];
+    colors[i * 3 + 1] = c[1];
+    colors[i * 3 + 2] = c[2];
   }
+  groundGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  groundGeo.computeVertexNormals();
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.receiveShadow = true;
   ground.name = 'ground';
-  group.add(ground);
+  return ground;
+}
 
+/** Dais discs and their sides, each merged into one mesh. */
+function buildDais(group, daisTopMat, daisSideMat) {
   // Dais and steps (discs merged into one mesh, sides into another) --------
   const dais = ARENA.dais;
   const daisTopParts = [];
@@ -581,6 +583,7 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
   const addDisc = (radius, y) => {
     const geo = new THREE.CircleGeometry(radius, 56);
     geo.rotateX(-Math.PI / 2);
+    scaleUV(geo, 2.6, 2.6);
     geo.translate(0, y, 0);
     daisTopParts.push(prepGeo(geo, false));
   };
@@ -588,6 +591,7 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
   addDisc(dais.stepRadius, dais.stepHeight + 0.003);
   const addCylSide = (radius, height, y) => {
     const geo = new THREE.CylinderGeometry(radius, radius + 0.03, height, 56, 1, true);
+    scaleUV(geo, 9, 1);
     geo.translate(0, y, 0);
     daisSideParts.push(prepGeo(geo, false));
   };
@@ -602,8 +606,11 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
   daisSide.castShadow = true;
   daisSide.name = 'dais-side';
   group.add(daisSide);
-  const daisParts = [daisTop, daisSide];
+  return [daisTop, daisSide];
+}
 
+/** Glowing rune circle and its counter-rotating inner ring on top of the dais. */
+function buildRuneCircle(group, lib, topHeight) {
   // Glowing rune circle built with the shader graph.
   const runeMat = buildRuneMaterial({
     map: lib.rune,
@@ -615,7 +622,7 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
   const runeGeo = new THREE.PlaneGeometry(10.6, 10.6);
   runeGeo.rotateX(-Math.PI / 2);
   const runeMesh = new THREE.Mesh(runeGeo, runeMat);
-  runeMesh.position.y = dais.topHeight + 0.016;
+  runeMesh.position.y = topHeight + 0.016;
   runeMesh.renderOrder = 2;
   group.add(runeMesh);
   // A smaller counter-rotating ring adds depth to the center sigil.
@@ -629,22 +636,14 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
   const runeInnerGeo = new THREE.PlaneGeometry(4.7, 4.7);
   runeInnerGeo.rotateX(-Math.PI / 2);
   const runeInner = new THREE.Mesh(runeInnerGeo, runeInnerMat);
-  runeInner.position.y = dais.topHeight + 0.02;
+  runeInner.position.y = topHeight + 0.02;
   runeInner.renderOrder = 2;
   group.add(runeInner);
+  return { runeMat, runeMesh, runeInner, runeInnerMat };
+}
 
-  // Static stone collectors ------------------------------------------------
-  const stoneParts = [];
-  const ironParts = [];
-  const pillarRuneParts = [];
-  const walls = [];
-
-  const pushStone = (geo, su, sv, worldMatrix = null, withColor = true, defaultColor = [1, 1, 1]) => {
-    scaleUV(geo, su, sv);
-    if (worldMatrix) geo.applyMatrix4(worldMatrix);
-    stoneParts.push(prepGeo(geo, withColor, defaultColor));
-  };
-
+/** Ring of broken walls with tilted top blocks. */
+function buildWalls(pushStone, walls) {
   // Walls -----------------------------------------------------------------
   const wallHeights = [5.6, 2.2, 4.8, 1.5, 6.2, 0, 3.6, 5.2, 1.9, 0, 4.5, 2.8];
   for (let i = 0; i < 12; i++) {
@@ -665,153 +664,329 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
     walls.push({ x, z });
     pushStone(geo, 3, 2);
     // Broken top blocks for a ruined silhouette.
-    if (h < 6 && i % 2 === 1) {
-      for (let k = 0; k < 3; k++) {
-        const s = 0.45 + ((i * 7 + k * 3) % 5) * 0.13;
-        const bg = new THREE.BoxGeometry(s * 1.8, s, s * 1.4);
-        colorizeGeometry(bg, (_x, y) => {
-          const c = 0.62 + 0.25 * smoothstep(-s / 2, s / 2, y);
-          return [c, c, c];
-        });
-        const lx = -2.4 + k * 2.2 + ((i + k) % 3) * 0.2;
-        const lz = (i + k) % 2 ? 0.2 : -0.15;
-        const cosA = Math.cos(angle);
-        const sinA = Math.sin(angle);
-        applyTRS(
-          bg,
-          x + lx * cosA + lz * sinA,
-          h + s * 0.42 - 0.05,
-          z - lx * sinA + lz * cosA,
-          0.08 * (k - 1),
-          angle + 0.2 * k,
-          0.15 * (k - 1),
-        );
-        pushStone(bg, 3, 2);
+    if (h < 6 && i % 2 === 1) addBrokenTopBlocks(pushStone, i, h, angle, x, z);
+  }
+}
+
+function addBrokenTopBlocks(pushStone, i, h, angle, x, z) {
+  for (let k = 0; k < 3; k++) {
+    const s = 0.45 + ((i * 7 + k * 3) % 5) * 0.13;
+    const bg = new THREE.BoxGeometry(s * 1.8, s, s * 1.4);
+    colorizeGeometry(bg, (_x, y) => {
+      const c = 0.62 + 0.25 * smoothstep(-s / 2, s / 2, y);
+      return [c, c, c];
+    });
+    const lx = -2.4 + k * 2.2 + ((i + k) % 3) * 0.2;
+    const lz = (i + k) % 2 ? 0.2 : -0.15;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    applyTRS(
+      bg,
+      x + lx * cosA + lz * sinA,
+      h + s * 0.42 - 0.05,
+      z - lx * sinA + lz * cosA,
+      0.08 * (k - 1),
+      angle + 0.2 * k,
+      0.15 * (k - 1),
+    );
+    pushStone(bg, 3, 2);
+  }
+}
+
+function addPillarShaft(p, ctx, pillarMatrix, shaftH) {
+  const shaftGeo = new THREE.CylinderGeometry(p.r * 0.9, p.r, shaftH, 14, 8, false);
+  shaftGeo.translate(0, shaftH / 2, 0);
+  colorizeGeometry(shaftGeo, (x, y) => {
+    const f = 0.46 + 0.54 * smoothstep(0.1, 1.8, y) * (0.86 + 0.14 * smoothstep(shaftH, shaftH - 1.0, y));
+    const ch = 0.92 + 0.08 * Math.sin(x * 9 + y * 3 + p.id);
+    return [f * ch, f * ch, f * ch * 1.03];
+  });
+  ctx.pushStone(shaftGeo, 2.2, Math.max(1, shaftH / 2.0), pillarMatrix);
+}
+
+function addPillarPlinth(ctx, pillarMatrix) {
+  const plinthGeo = new THREE.BoxGeometry(2.25, 0.4, 2.25);
+  plinthGeo.translate(0, 0.2, 0);
+  colorizeGeometry(plinthGeo, (x, y) => {
+    const f = 0.5 + 0.32 * smoothstep(0, 0.4, y);
+    return [f, f, f * 1.03];
+  });
+  ctx.pushStone(plinthGeo, 2, 1.5, pillarMatrix);
+}
+
+function addPillarCrown(ctx, pillarMatrix, shaftH) {
+  // Shattered crown: a few tilted chunks.
+  const spots = [
+    [0.15, 0.0, 0.55],
+    [-0.3, 0.25, 0.42],
+    [0.32, -0.25, 0.36],
+    [-0.05, -0.35, 0.5],
+  ];
+  spots.forEach(([ox, oz, s], k) => {
+    const cg = new THREE.DodecahedronGeometry(s, 0);
+    colorizeGeometry(cg, (_x, y) => {
+      const f = 0.66 + 0.26 * smoothstep(-s, s, y);
+      return [f, f, f * 1.02];
+    });
+    applyTRS(cg, ox, shaftH + 0.16 + ((k * 7) % 3) * 0.12, oz, k * 0.6, k * 1.3, k * 0.4);
+    ctx.pushStone(cg, 2, 1.5, pillarMatrix);
+  });
+}
+
+function addPillarCapital(p, ctx, pillarMatrix, shaftH) {
+  const capGeo = new THREE.CylinderGeometry(p.r * 1.24, p.r * 1.04, 0.5, 14, 1);
+  capGeo.translate(0, shaftH + 0.25, 0);
+  colorizeGeometry(capGeo, (_x, y) => {
+    const f = 0.8 + 0.16 * smoothstep(shaftH, shaftH + 0.5, y);
+    return [f, f, f * 1.02];
+  });
+  ctx.pushStone(capGeo, 2, 1.5, pillarMatrix);
+  const topGeo = new THREE.BoxGeometry(2.1, 0.24, 2.1);
+  topGeo.translate(0, shaftH + 0.62, 0);
+  colorizeGeometry(topGeo, () => [0.92, 0.92, 0.95]);
+  ctx.pushStone(topGeo, 2, 1.5, pillarMatrix);
+}
+
+function addPillarRune(p, ctx, inner, baseR, shaftH) {
+  // Glowing rune sigil on the inward face of the pillar (merged into one mesh later).
+  const rm = new THREE.PlaneGeometry(0.72, 0.72);
+  const rr = p.r + 0.035;
+  applyTRS(
+    rm,
+    p.x + inner.x * rr,
+    baseR + Math.min(1.55, shaftH - 0.8),
+    p.z + inner.z * rr,
+    0,
+    Math.atan2(inner.x, inner.z),
+    0,
+  );
+  ctx.pillarRuneParts.push(prepGeo(rm, false));
+}
+
+function addPillarTorch(p, ctx, inner, baseR) {
+  const tx = p.x + inner.x * (p.r + 0.42);
+  const tz = p.z + inner.z * (p.r + 0.42);
+  const ty = baseR + p.torchHeight;
+
+  // Iron bracket, brazier bowl and stem -> merged into one iron mesh.
+  const arm = new THREE.BoxGeometry(0.09, 0.09, 0.62);
+  applyTRS(arm, p.x + inner.x * (p.r + 0.12), ty - 0.22, p.z + inner.z * (p.r + 0.12), 0, Math.atan2(inner.x, inner.z), 0);
+  ctx.ironParts.push(prepGeo(arm, false));
+  const bowl = new THREE.CylinderGeometry(0.2, 0.12, 0.2, 10, 1, true);
+  bowl.translate(tx, ty - 0.06, tz);
+  ctx.ironParts.push(prepGeo(bowl, false));
+  const stem = new THREE.CylinderGeometry(0.035, 0.045, 0.36, 6);
+  stem.translate(tx, ty - 0.25, tz);
+  ctx.ironParts.push(prepGeo(stem, false));
+
+  // Volumetric cone, apex at the flame, fading as it widens into the fog.
+  // Skipped on the low tier: additive overdraw is expensive on weak GPUs.
+  if (!ctx.low) {
+    const beamGeo = new THREE.ConeGeometry(2.5, 6.6, 18, 1, true);
+    const d = new THREE.Vector3(inner.x * 0.95, -0.36, inner.z * 0.95).normalize();
+    const bp = new THREE.Vector3(tx, ty + 0.18, tz).addScaledVector(d, 3.3);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, -1, 0), d);
+    beamGeo.applyQuaternion(q);
+    beamGeo.translate(bp.x, bp.y, bp.z);
+    ctx.beamGeos.push(beamGeo);
+  }
+
+  ctx.torches.push({
+    phase: p.id * 1.7 + 0.4,
+    basePos: new THREE.Vector3(tx, ty + 0.02, tz),
+    dirX: inner.x,
+    dirZ: inner.z,
+  });
+}
+
+function buildPillar(p, ctx) {
+  const baseR = baseGround(p.x, p.z) - 0.02;
+  const pillarMatrix = new THREE.Matrix4().compose(
+    new THREE.Vector3(p.x, baseR, p.z),
+    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.angle),
+    new THREE.Vector3(1, 1, 1),
+  );
+  const inner = new THREE.Vector3(-Math.sin(p.angle), 0, -Math.cos(p.angle)); // toward center
+  const shaftH = p.broken ? p.height - 0.55 : p.height;
+  addPillarShaft(p, ctx, pillarMatrix, shaftH);
+  addPillarPlinth(ctx, pillarMatrix);
+  if (p.broken) addPillarCrown(ctx, pillarMatrix, shaftH);
+  else addPillarCapital(p, ctx, pillarMatrix, shaftH);
+  addPillarRune(p, ctx, inner, baseR, shaftH);
+  if (p.torch) addPillarTorch(p, ctx, inner, baseR);
+}
+
+/** Pillars, torches, runes ------------------------------------------------ */
+function buildPillars(ctx) {
+  for (const p of PILLARS) buildPillar(p, ctx);
+}
+
+/** Instanced grass -------------------------------------------------------- */
+function addInstancedGrass(group, low, lit) {
+  let s = 20261;
+  const rand = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const COUNT = low ? 420 : 900;
+  const geo = buildGrassGeometry();
+  const mat = lit({
+    color: 0x8b9a63,
+    roughness: 1.0,
+    metalness: 0.0,
+    vertexColors: true,
+    side: THREE.DoubleSide,
+    envMapIntensity: 0.25,
+  });
+  const grass = new THREE.InstancedMesh(geo, mat, COUNT);
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+  let placed = 0;
+  let guard = 0;
+  while (placed < COUNT && guard++ < COUNT * 12) {
+    const a = rand() * Math.PI * 2;
+    const r = 4.2 + Math.sqrt(rand()) * 14.8;
+    const x = Math.sin(a) * r;
+    const z = Math.cos(a) * r;
+    let blocked = false;
+    for (const p of PILLARS) {
+      if (Math.hypot(x - p.x, z - p.z) < p.r + 0.65) {
+        blocked = true;
+        break;
       }
     }
+    if (blocked) continue;
+    // Keep a clear fighting ring near the center.
+    const clump = 0.55 + 0.45 * Math.sin(x * 0.9 + z * 0.6) * Math.cos(z * 1.1 - x * 0.4);
+    if (rand() > clump + 0.28) continue;
+    const sc = 0.55 + rand() * 0.85;
+    dummy.position.set(x, groundHeight(x, z) - 0.015, z);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc * (0.75 + rand() * 0.5), sc);
+    dummy.updateMatrix();
+    grass.setMatrixAt(placed, dummy.matrix);
+    const tint = 0.68 + rand() * 0.36;
+    col.setRGB(tint * (0.83 + rand() * 0.2), tint, tint * 0.72);
+    grass.setColorAt(placed, col);
+    placed++;
   }
+  grass.count = placed;
+  grass.instanceMatrix.needsUpdate = true;
+  if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
+  grass.receiveShadow = true;
+  grass.castShadow = false;
+  grass.frustumCulled = true;
+  if (grass.computeBoundingSphere) grass.computeBoundingSphere();
+  grass.name = 'grass-instances';
+  group.add(grass);
+}
+
+/** Instanced rubble ------------------------------------------------------- */
+function addInstancedRubble(group, low, rubbleMat) {
+  let s = 77123;
+  const rand = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const COUNT = low ? 110 : 230;
+  const geo = new THREE.DodecahedronGeometry(0.24, 0);
+  scaleUV(geo, 0.5, 0.5);
+  const rubble = new THREE.InstancedMesh(geo, rubbleMat, COUNT);
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+  for (let i = 0; i < COUNT; i++) {
+    let x = 0;
+    let z = 0;
+    for (let tries = 0; tries < 8; tries++) {
+      const a = rand() * Math.PI * 2;
+      const r = 3.9 + Math.sqrt(rand()) * 16.0;
+      x = Math.sin(a) * r;
+      z = Math.cos(a) * r;
+      let blocked = false;
+      for (const p of PILLARS) {
+        if (Math.hypot(x - p.x, z - p.z) < p.r + 0.55) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) break;
+    }
+    const sc = 0.32 + Math.pow(rand(), 2) * 1.35;
+    dummy.position.set(x, groundHeight(x, z) + sc * 0.12, z);
+    dummy.rotation.set(rand() * Math.PI, rand() * Math.PI, rand() * Math.PI);
+    dummy.scale.set(sc * (0.75 + rand() * 0.5), sc * (0.55 + rand() * 0.45), sc * (0.8 + rand() * 0.4));
+    dummy.updateMatrix();
+    rubble.setMatrixAt(i, dummy.matrix);
+    const v = 0.64 + rand() * 0.4;
+    col.setRGB(v, v * 0.98, v * 0.95);
+    rubble.setColorAt(i, col);
+  }
+  rubble.instanceMatrix.needsUpdate = true;
+  if (rubble.instanceColor) rubble.instanceColor.needsUpdate = true;
+  rubble.castShadow = !low;
+  rubble.receiveShadow = true;
+  rubble.frustumCulled = true;
+  if (rubble.computeBoundingSphere) rubble.computeBoundingSphere();
+  rubble.name = 'rubble-instances';
+  group.add(rubble);
+}
+
+/** Sky dome, moon and drifting dust ------------------------------------------------- */
+function addSkyAndDust(scene, low, moonDir) {
+  const sky = buildSkydome(low);
+  scene.add(sky);
+  const moon = new THREE.Mesh(
+    new THREE.CircleGeometry(5.2, 28),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 2.7, 3.5), fog: false, depthWrite: false }),
+  );
+  moon.position.copy(moonDir).multiplyScalar(112);
+  moon.lookAt(0, 2, 0);
+  moon.renderOrder = -19;
+  scene.add(moon);
+  const dust = buildDust(low ? 140 : 400);
+  scene.add(dust);
+  return { sky, moon, dust };
+}
+
+export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {}) {
+  const low = tier === 'low';
+  const group = new THREE.Group();
+  group.name = 'arena';
+  scene.add(group);
+
+  const { csm, moonDir } = createAtmosphere(scene, renderer, camera, low);
+
+  const lit = (params, opts) => createLitMaterial(params, csm, { lite: low, ...opts });
+  const { groundMat, stoneMat, daisTopMat, daisSideMat, ironMat, rubbleMat } = createArenaMaterials(lib, lit);
+
+  const ground = buildGroundMesh(low, groundMat);
+  group.add(ground);
+
+  // Dais and steps, plus the glowing rune circle on top.
+  const dais = ARENA.dais;
+  const daisParts = buildDais(group, daisTopMat, daisSideMat);
+  const { runeMat, runeMesh, runeInner, runeInnerMat } = buildRuneCircle(group, lib, dais.topHeight);
+
+  // Static stone collectors ------------------------------------------------
+  const stoneParts = [];
+  const ironParts = [];
+  const pillarRuneParts = [];
+  const walls = [];
+
+  const pushStone = (geo, su, sv, worldMatrix = null, withColor = true, defaultColor = [1, 1, 1]) => {
+    scaleUV(geo, su, sv);
+    if (worldMatrix) geo.applyMatrix4(worldMatrix);
+    stoneParts.push(prepGeo(geo, withColor, defaultColor));
+  };
+
+  buildWalls(pushStone, walls);
 
   // Pillars, torches, runes ------------------------------------------------
   const torches = [];
   const flameTex = makeFlameTexture();
-  const beamColor = new THREE.Color(0xffb066);
-  const beamMat = low ? null : makeBeamMaterial(beamColor);
+  const beamMat = low ? null : makeBeamMaterial(new THREE.Color(0xffb066));
   const beamGeos = [];
-
-  for (const p of PILLARS) {
-    const baseR = baseGround(p.x, p.z) - 0.02;
-    const pillarMatrix = new THREE.Matrix4().compose(
-      new THREE.Vector3(p.x, baseR, p.z),
-      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.angle),
-      new THREE.Vector3(1, 1, 1),
-    );
-    const inner = new THREE.Vector3(-Math.sin(p.angle), 0, -Math.cos(p.angle)); // toward center
-    const broken = p.broken;
-    const shaftH = broken ? p.height - 0.55 : p.height;
-
-    // Shaft.
-    const shaftGeo = new THREE.CylinderGeometry(p.r * 0.9, p.r, shaftH, 14, 8, false);
-    shaftGeo.translate(0, shaftH / 2, 0);
-    colorizeGeometry(shaftGeo, (x, y) => {
-      const f = 0.46 + 0.54 * smoothstep(0.1, 1.8, y) * (0.86 + 0.14 * smoothstep(shaftH, shaftH - 1.0, y));
-      const ch = 0.92 + 0.08 * Math.sin(x * 9 + y * 3 + p.id);
-      return [f * ch, f * ch, f * ch * 1.03];
-    });
-    pushStone(shaftGeo, 2.2, Math.max(1, shaftH / 2.0), pillarMatrix);
-
-    // Base plinth.
-    const plinthGeo = new THREE.BoxGeometry(2.25, 0.4, 2.25);
-    plinthGeo.translate(0, 0.2, 0);
-    colorizeGeometry(plinthGeo, (x, y) => {
-      const f = 0.5 + 0.32 * smoothstep(0, 0.4, y);
-      return [f, f, f * 1.03];
-    });
-    pushStone(plinthGeo, 2, 1.5, pillarMatrix);
-
-    if (broken) {
-      // Shattered crown: a few tilted chunks.
-      const spots = [
-        [0.15, 0.0, 0.55],
-        [-0.3, 0.25, 0.42],
-        [0.32, -0.25, 0.36],
-        [-0.05, -0.35, 0.5],
-      ];
-      spots.forEach(([ox, oz, s], k) => {
-        const cg = new THREE.DodecahedronGeometry(s, 0);
-        colorizeGeometry(cg, (_x, y) => {
-          const f = 0.66 + 0.26 * smoothstep(-s, s, y);
-          return [f, f, f * 1.02];
-        });
-        applyTRS(cg, ox, shaftH + 0.16 + ((k * 7) % 3) * 0.12, oz, k * 0.6, k * 1.3, k * 0.4);
-        pushStone(cg, 2, 1.5, pillarMatrix);
-      });
-    } else {
-      // Capital and abacus.
-      const capGeo = new THREE.CylinderGeometry(p.r * 1.24, p.r * 1.04, 0.5, 14, 1);
-      capGeo.translate(0, shaftH + 0.25, 0);
-      colorizeGeometry(capGeo, (_x, y) => {
-        const f = 0.8 + 0.16 * smoothstep(shaftH, shaftH + 0.5, y);
-        return [f, f, f * 1.02];
-      });
-      pushStone(capGeo, 2, 1.5, pillarMatrix);
-      const topGeo = new THREE.BoxGeometry(2.1, 0.24, 2.1);
-      topGeo.translate(0, shaftH + 0.62, 0);
-      colorizeGeometry(topGeo, () => [0.92, 0.92, 0.95]);
-      pushStone(topGeo, 2, 1.5, pillarMatrix);
-    }
-
-    // Glowing rune sigil on the inward face of the pillar (merged into one mesh later).
-    {
-      const rm = new THREE.PlaneGeometry(0.72, 0.72);
-      const rr = p.r + 0.035;
-      applyTRS(
-        rm,
-        p.x + inner.x * rr,
-        baseR + Math.min(1.55, shaftH - 0.8),
-        p.z + inner.z * rr,
-        0,
-        Math.atan2(inner.x, inner.z),
-        0,
-      );
-      pillarRuneParts.push(prepGeo(rm, false));
-    }
-
-    if (p.torch) {
-      const tx = p.x + inner.x * (p.r + 0.42);
-      const tz = p.z + inner.z * (p.r + 0.42);
-      const ty = baseR + p.torchHeight;
-
-      // Iron bracket, brazier bowl and stem -> merged into one iron mesh.
-      const arm = new THREE.BoxGeometry(0.09, 0.09, 0.62);
-      applyTRS(arm, p.x + inner.x * (p.r + 0.12), ty - 0.22, p.z + inner.z * (p.r + 0.12), 0, Math.atan2(inner.x, inner.z), 0);
-      ironParts.push(prepGeo(arm, false));
-      const bowl = new THREE.CylinderGeometry(0.2, 0.12, 0.2, 10, 1, true);
-      bowl.translate(tx, ty - 0.06, tz);
-      ironParts.push(prepGeo(bowl, false));
-      const stem = new THREE.CylinderGeometry(0.035, 0.045, 0.36, 6);
-      stem.translate(tx, ty - 0.25, tz);
-      ironParts.push(prepGeo(stem, false));
-
-      // Volumetric cone, apex at the flame, fading as it widens into the fog.
-      // Skipped on the low tier: additive overdraw is expensive on weak GPUs.
-      if (!low) {
-        const beamGeo = new THREE.ConeGeometry(2.5, 6.6, 18, 1, true);
-        const d = new THREE.Vector3(inner.x * 0.95, -0.36, inner.z * 0.95).normalize();
-        const bp = new THREE.Vector3(tx, ty + 0.18, tz).addScaledVector(d, 3.3);
-        const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, -1, 0), d);
-        beamGeo.applyQuaternion(q);
-        beamGeo.translate(bp.x, bp.y, bp.z);
-        beamGeos.push(beamGeo);
-      }
-
-      torches.push({
-        phase: p.id * 1.7 + 0.4,
-        basePos: new THREE.Vector3(tx, ty + 0.02, tz),
-        dirX: inner.x,
-        dirZ: inner.z,
-      });
-    }
-  }
+  buildPillars({ low, pushStone, ironParts, pillarRuneParts, torches, beamGeos });
 
   // Merge and add static meshes.
   const stoneMesh = new THREE.Mesh(mergeParts(stoneParts), stoneMat);
@@ -861,130 +1036,12 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
     torchLights.push(light);
   }
   const torchOrder = torches.map((_, i) => i);
+  const torchDist = new Float32Array(torches.length);
+  const byTorchDist = (a, b) => torchDist[a] - torchDist[b];
 
-  // Instanced grass --------------------------------------------------------
-  {
-    let s = 20261;
-    const rand = () => {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      return s / 4294967296;
-    };
-    const COUNT = low ? 420 : 900;
-    const geo = buildGrassGeometry();
-    const mat = lit({
-      color: 0x8b9a63,
-      roughness: 1.0,
-      metalness: 0.0,
-      vertexColors: true,
-      side: THREE.DoubleSide,
-      envMapIntensity: 0.25,
-    });
-    const grass = new THREE.InstancedMesh(geo, mat, COUNT);
-    const dummy = new THREE.Object3D();
-    const col = new THREE.Color();
-    let placed = 0;
-    let guard = 0;
-    while (placed < COUNT && guard++ < COUNT * 12) {
-      const a = rand() * Math.PI * 2;
-      const r = 4.2 + Math.sqrt(rand()) * 14.8;
-      const x = Math.sin(a) * r;
-      const z = Math.cos(a) * r;
-      let blocked = false;
-      for (const p of PILLARS) {
-        if (Math.hypot(x - p.x, z - p.z) < p.r + 0.65) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
-      // Keep a clear fighting ring near the center.
-      const clump = 0.55 + 0.45 * Math.sin(x * 0.9 + z * 0.6) * Math.cos(z * 1.1 - x * 0.4);
-      if (rand() > clump + 0.28) continue;
-      const sc = 0.55 + rand() * 0.85;
-      dummy.position.set(x, groundHeight(x, z) - 0.015, z);
-      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-      dummy.scale.set(sc, sc * (0.75 + rand() * 0.5), sc);
-      dummy.updateMatrix();
-      grass.setMatrixAt(placed, dummy.matrix);
-      const tint = 0.68 + rand() * 0.36;
-      col.setRGB(tint * (0.83 + rand() * 0.2), tint, tint * 0.72);
-      grass.setColorAt(placed, col);
-      placed++;
-    }
-    grass.count = placed;
-    grass.instanceMatrix.needsUpdate = true;
-    if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
-    grass.receiveShadow = true;
-    grass.castShadow = false;
-    grass.frustumCulled = true;
-    if (grass.computeBoundingSphere) grass.computeBoundingSphere();
-    grass.name = 'grass-instances';
-    group.add(grass);
-  }
-
-  // Instanced rubble -------------------------------------------------------
-  {
-    let s = 77123;
-    const rand = () => {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      return s / 4294967296;
-    };
-    const COUNT = low ? 110 : 230;
-    const geo = new THREE.DodecahedronGeometry(0.24, 0);
-    const rubble = new THREE.InstancedMesh(geo, rubbleMat, COUNT);
-    const dummy = new THREE.Object3D();
-    const col = new THREE.Color();
-    for (let i = 0; i < COUNT; i++) {
-      let x = 0;
-      let z = 0;
-      for (let tries = 0; tries < 8; tries++) {
-        const a = rand() * Math.PI * 2;
-        const r = 3.9 + Math.sqrt(rand()) * 16.0;
-        x = Math.sin(a) * r;
-        z = Math.cos(a) * r;
-        let blocked = false;
-        for (const p of PILLARS) {
-          if (Math.hypot(x - p.x, z - p.z) < p.r + 0.55) {
-            blocked = true;
-            break;
-          }
-        }
-        if (!blocked) break;
-      }
-      const sc = 0.32 + Math.pow(rand(), 2) * 1.35;
-      dummy.position.set(x, groundHeight(x, z) + sc * 0.12, z);
-      dummy.rotation.set(rand() * Math.PI, rand() * Math.PI, rand() * Math.PI);
-      dummy.scale.set(sc * (0.75 + rand() * 0.5), sc * (0.55 + rand() * 0.45), sc * (0.8 + rand() * 0.4));
-      dummy.updateMatrix();
-      rubble.setMatrixAt(i, dummy.matrix);
-      const v = 0.64 + rand() * 0.4;
-      col.setRGB(v, v * 0.98, v * 0.95);
-      rubble.setColorAt(i, col);
-    }
-    rubble.instanceMatrix.needsUpdate = true;
-    if (rubble.instanceColor) rubble.instanceColor.needsUpdate = true;
-    rubble.castShadow = !low;
-    rubble.receiveShadow = true;
-    rubble.frustumCulled = true;
-    if (rubble.computeBoundingSphere) rubble.computeBoundingSphere();
-    rubble.name = 'rubble-instances';
-    group.add(rubble);
-  }
-
-  // Sky and moon -----------------------------------------------------------
-  const sky = buildSkydome(low);
-  scene.add(sky);
-  const moon = new THREE.Mesh(
-    new THREE.CircleGeometry(5.2, 28),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 2.7, 3.5), fog: false, depthWrite: false }),
-  );
-  moon.position.copy(moonDir).multiplyScalar(112);
-  moon.lookAt(0, 2, 0);
-  moon.renderOrder = -19;
-  scene.add(moon);
-
-  const dust = buildDust(low ? 140 : 400);
-  scene.add(dust);
+  addInstancedGrass(group, low, lit);
+  addInstancedRubble(group, low, rubbleMat);
+  const { sky, moon, dust } = addSkyAndDust(scene, low, moonDir);
 
   // Update loop ------------------------------------------------------------
   const _bufSize = new THREE.Vector2();
@@ -1008,10 +1065,8 @@ export function buildArena(scene, renderer, camera, lib, { tier = 'high' } = {})
 
     // Assign pooled point lights to the torches nearest to the camera.
     if (torchLights.length) {
-      torchOrder.sort(
-        (a, b) =>
-          torches[a].basePos.distanceToSquared(camera.position) - torches[b].basePos.distanceToSquared(camera.position),
-      );
+      for (let i = 0; i < torches.length; i++) torchDist[i] = torches[i].basePos.distanceToSquared(camera.position);
+      torchOrder.sort(byTorchDist);
       for (let i = 0; i < torchLights.length; i++) {
         const light = torchLights[i];
         const tc = torches[torchOrder[i]];

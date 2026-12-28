@@ -3,9 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Ashfall Arena — a 3D melee PvP game for up to six friends. Pick a weapon, share a room link, and fight in the ruins." />
+    <meta name="description" content="Ashfall Arena — a 3D melee PvP game for up to six friends. Pick a class, share a room link, and fight in the ruins." />
     <meta name="theme-color" content="#070b12" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23070b12'/%3E%3Cpath d='M16 5l7 6-7 16-7-16z' fill='%23e7b86a'/%3E%3C/svg%3E" />
     <title>Ashfall Arena</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/audio/audio.css" />
     <link rel="stylesheet" href="/src/pause.css" />
   </head>
   <body>
@@ -17,7 +20,7 @@
         <div class="loading-box">
           <div class="loading-rune" aria-hidden="true"></div>
           <div class="eyebrow">THE ASHEN COURT</div>
-          <h1 class="loading-title">ASHFALL</h1>
+          <h1 class="loading-title">ASHFALL ARENA</h1>
           <p id="loading-text" class="hint">Forging the arena...</p>
         </div>
       </section>
@@ -27,17 +30,17 @@
         <div class="landing-wrap">
           <div class="hero">
             <div class="eyebrow">A 3D MELEE ARENA FOR UP TO SIX</div>
-            <h1 class="logo">ASHFALL</h1>
+            <h1 class="logo">ASHFALL ARENA</h1>
             <div class="logo-sub">THE ASHEN COURT</div>
             <p class="lede">
-              Six fighters. Four weapons. One ruined court in the fog. Create a room, share the link,
-              and settle it with steel.
+              Six fighters. Four classes. One ruined court in the fog. Pick your class, create a room,
+              share the link, and settle it with steel.
             </p>
             <ul class="feature-list">
-              <li><b>Sword</b> for quick cuts</li>
-              <li><b>Axe</b> for heavy steps</li>
-              <li><b>Hammer</b> to break guards</li>
-              <li><b>Spear</b> to keep them away</li>
+              <li><b>Duelist</b> sword · quick, light feet</li>
+              <li><b>Raider</b> axe · wide, hard cuts</li>
+              <li><b>Warden</b> spear · long reach</li>
+              <li><b>Juggernaut</b> hammer · slow, crushing</li>
             </ul>
             <div class="landing-keys">
               <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move</span>
@@ -56,11 +59,8 @@
               <input id="name-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Wanderer" />
             </label>
 
-            <div class="field-label">Choose your weapon</div>
-            <div id="landing-weapons" class="weapon-grid"></div>
-
-            <div class="field-label">Armor set</div>
-            <div id="landing-armors" class="armor-row"></div>
+            <div class="field-label">Choose your class</div>
+            <div id="landing-classes" class="class-grid"></div>
 
             <div class="field-label">Room code</div>
             <div class="join-row">
@@ -72,6 +72,7 @@
             </div>
             <p id="landing-hint" class="hint" role="status"></p>
             <p class="fine-print">Desktop browser with mouse and keyboard. Up to 6 players per room.</p>
+            <p class="credits-line">Fighter models and animations: KayKit Adventurers 2.0 and Character Animations by Kay Lousberg (CC0 1.0). Music and sounds from OpenGameArt (CC0). Full list in CREDITS.md.</p>
           </div>
         </div>
       </section>
@@ -82,6 +83,7 @@
           <div class="panel lobby-panel">
             <div class="room-head">
               <div>
+                <div class="eyebrow">ASHFALL ARENA</div>
                 <div class="eyebrow">INVITE CODE</div>
                 <div id="lobby-code" class="room-code">----</div>
               </div>
@@ -98,10 +100,8 @@
               </div>
               <div class="lobby-col">
                 <h2>Loadout</h2>
-                <div class="field-label">Weapon</div>
-                <div id="lobby-weapons" class="weapon-grid compact"></div>
-                <div class="field-label">Armor set</div>
-                <div id="lobby-armors" class="armor-row"></div>
+                <div class="field-label">Class</div>
+                <div id="lobby-classes" class="class-grid compact"></div>
                 <p id="lobby-status" class="hint"></p>
                 <button id="start-btn" class="btn primary wide" type="button">Start round</button>
               </div>
@@ -127,6 +127,7 @@
 
         <div class="hud-top">
           <div class="hud-left glass">
+            <div class="hud-room">ASHFALL ARENA</div>
             <div class="hud-room">ROOM <b id="hud-code">----</b></div>
             <div id="hud-objective" class="hud-objective">First to 8 kills · 100s</div>
           </div>
@@ -165,8 +166,8 @@
               <span id="st-text" class="vital-num">100</span>
             </div>
             <div class="weapon-line">
-              <span id="hud-weapon">Sword</span>
-              <span id="hud-armor" class="dim">Vanguard</span>
+              <span id="hud-cls">Duelist</span>
+              <span id="hud-weapon" class="dim">Sword</span>
               <span id="hud-guard" class="guard-tag hidden">GUARDING</span>
             </div>
           </div>
@@ -196,7 +197,7 @@
           <p id="end-sub" class="hint"></p>
           <table class="score-table">
             <thead>
-              <tr><th>#</th><th>Fighter</th><th>Weapon</th><th>Kills</th><th>Deaths</th><th>Score</th></tr>
+              <tr><th>#</th><th>Fighter</th><th>Class</th><th>Kills</th><th>Deaths</th><th>Score</th></tr>
             </thead>
             <tbody id="score-body"></tbody>
           </table>

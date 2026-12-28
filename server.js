@@ -7,20 +7,23 @@ import { WebSocketServer } from 'ws';
 import {
   GAME,
   WEAPONS,
-  ARMOR_IDS,
-  WEAPON_IDS,
-  PILLARS,
+  CLASSES,
   SPAWNS,
   ARENA,
   makeRoomCode,
-  groundHeight,
-  forwardOf,
-  rightOf,
   clamp,
-  lerpAngle,
-  attackTiming,
-  attackStamina,
-  attackDamage,
+  pickClassId,
+  canChangeClass,
+  classAttackTiming,
+  classAttackStamina,
+  classAttackDamage,
+  classDamageTaken,
+  classHitStun,
+  classImpactPower,
+  classRunSpeed,
+  classStaminaRegen,
+  classMaxHealth,
+  classMaxStamina,
   makeHitboxes,
   tipAt,
   hiltAt,
@@ -35,7 +38,6 @@ const DEV = process.env.NODE_ENV !== 'production';
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '16kb' }));
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, rooms: rooms.size, players: [...rooms.values()].reduce((n, r) => n + r.players.size, 0) });
@@ -48,6 +50,20 @@ if (DEV) {
   const vite = await createViteServer({
     server: { middlewareMode: true, hmr: false, allowedHosts: ['.agent37.app', '.freebuff.site', 'localhost', '127.0.0.1'] },
     appType: 'spa',
+    // HMR is off in this dev server. Vite still injects its HMR client script into
+    // the page; drop it so the console stays clean behind a proxy that cannot reach
+    // the HMR port. Styles are linked from index.html, so no module imports it.
+    plugins: [
+      {
+        name: 'ashfall-strip-vite-client',
+        transformIndexHtml: {
+          order: 'post',
+          handler(html) {
+            return html.replace(/<script type="module" src="\/@vite\/client"><\/script>\s*/g, '');
+          },
+        },
+      },
+    ],
   });
   app.use(vite.middlewares);
 } else {
@@ -67,6 +83,15 @@ if (DEV) {
 const rooms = new Map();
 const sockets = new Set();
 const MAX_MSG_PER_SEC = 140;
+// State-message speed caps. A small margin over the real top speed and a little
+// distance slack let a laggy client's prediction through without opening a speed cheat.
+const STATE_CAP = {
+  dodge: 12.5,
+  stunned: 0.8,
+  attackMargin: 3.4,
+  runMargin: 0.45,
+  distanceSlack: 0.18,
+};
 
 function nowMs() {
   return Date.now();
@@ -90,14 +115,6 @@ function sanitizeName(raw) {
   return name || 'Wanderer';
 }
 
-function pickWeapon(raw) {
-  return WEAPON_IDS.includes(raw) ? raw : 'sword';
-}
-
-function pickArmor(raw) {
-  return ARMOR_IDS.includes(raw) ? raw : 'vanguard';
-}
-
 function freeSlot(room) {
   const used = new Set([...room.players.values()].map((p) => p.slot));
   for (let i = 0; i < GAME.maxPlayers; i++) if (!used.has(i)) return i;
@@ -107,14 +124,12 @@ function freeSlot(room) {
 function createRoom(code) {
   const room = {
     code,
-    createdAt: nowMs(),
     players: new Map(),
     hostId: null,
     phase: 'lobby',
     startedAt: 0,
     endsAt: 0,
     nextId: 1,
-    nextAttackId: 1,
     winnerId: null,
     isDraw: false,
     lastSnapshotAt: 0,
@@ -123,16 +138,17 @@ function createRoom(code) {
   return room;
 }
 
-function makePlayer(room, ws, { name, weapon, armor }) {
+function makePlayer(room, ws, { name, cls }) {
   const slot = freeSlot(room);
   const spawn = SPAWNS[slot];
   const id = `p${room.nextId++}`;
+  const c = CLASSES[cls];
   return {
     id,
     ws,
     name,
-    weapon,
-    armor,
+    cls,
+    weapon: c.weapon,
     slot,
     x: spawn.x,
     z: spawn.z,
@@ -140,8 +156,8 @@ function makePlayer(room, ws, { name, weapon, armor }) {
     aim: 0,
     vx: 0,
     vz: 0,
-    health: GAME.maxHealth,
-    stamina: GAME.maxStamina,
+    health: c.health,
+    stamina: c.stamina,
     alive: true,
     blocking: false,
     blockStart: 0,
@@ -150,14 +166,12 @@ function makePlayer(room, ws, { name, weapon, armor }) {
     stunnedUntil: 0,
     lastStaminaUse: 0,
     lastStateAt: 0,
-    lastHitAt: 0,
     attack: null,
     score: 0,
     kills: 0,
     deaths: 0,
     respawnAt: 0,
     joinedAt: nowMs(),
-    lastInputAt: nowMs(),
     seq: -1,
   };
 }
@@ -198,8 +212,8 @@ function respawnPlayer(room, p, now, useSpawn = true) {
   p.aim = 0;
   p.vx = 0;
   p.vz = 0;
-  p.health = GAME.maxHealth;
-  p.stamina = GAME.maxStamina;
+  p.health = classMaxHealth(p.cls);
+  p.stamina = classMaxStamina(p.cls);
   p.alive = true;
   p.blocking = false;
   p.blockStart = 0;
@@ -207,7 +221,6 @@ function respawnPlayer(room, p, now, useSpawn = true) {
   p.dodgeReadyAt = 0;
   p.stunnedUntil = 0;
   p.lastStaminaUse = now;
-  p.lastHitAt = 0;
   p.respawnAt = 0;
   p.lastStateAt = now;
   clearActions(p);
@@ -219,8 +232,8 @@ function serializeRoom(room, now) {
     players.push({
       id: p.id,
       name: p.name,
+      cls: p.cls,
       weapon: p.weapon,
-      armor: p.armor,
       slot: p.slot,
       host: p.id === room.hostId,
       x: +p.x.toFixed(3),
@@ -236,7 +249,7 @@ function serializeRoom(room, now) {
       stun: p.stunnedUntil > now,
       dodge: p.dodgeUntil > now,
       atk: p.attack
-        ? { t0: p.attack.t0, heavy: p.attack.heavy, seq: p.attack.seq, weapon: p.attack.weapon }
+        ? { t0: p.attack.t0, heavy: p.attack.heavy, seq: p.attack.seq, weapon: p.attack.weapon, cls: p.attack.cls }
         : null,
       score: p.score,
       kills: p.kills,
@@ -344,9 +357,10 @@ function inFront(defender, attacker, threshold = 0.08) {
 }
 
 function applyHit(room, attacker, atk, target, hb, hitPoint, now) {
-  const heavy = atk.heavy;
-  const base = attackDamage(atk.weapon, heavy);
-  let damage = Math.round(base * hb.mult);
+  const atkCls = atk.cls || attacker.cls;
+  const base = classAttackDamage(atkCls, atk.heavy);
+  // Zone multiplier first, then the target class guard.
+  let damage = classDamageTaken(target.cls, Math.round(base * hb.mult));
   let parried = false;
   let blocked = false;
   let guardBroken = false;
@@ -354,86 +368,116 @@ function applyHit(room, attacker, atk, target, hb, hitPoint, now) {
 
   const front = inFront(target, attacker, 0.08);
   if (target.blocking && front && target.stamina > 0) {
-    const parry = now - target.blockStart <= GAME.parryWindowMs;
-    if (parry) {
+    if (now - target.blockStart <= GAME.parryWindowMs) {
       parried = true;
       blocked = true;
       damage = 0;
-      target.stamina = Math.max(0, target.stamina - 8);
-      target.lastStaminaUse = now;
-      attacker.stunnedUntil = now + GAME.parryStunMs;
-      attacker.attack = null;
-      attacker.blocking = false;
-      broadcast(room, {
-        type: 'parry',
-        attacker: attacker.id,
-        defender: target.id,
-        t0: now,
-        stunUntil: attacker.stunnedUntil,
-        x: hitPoint.x,
-        y: hitPoint.y,
-        z: hitPoint.z,
-        dirX: Math.sin(attacker.rot),
-        dirZ: Math.cos(attacker.rot),
-      });
+      stunAttackerAfterParry(attacker, target, now);
+      broadcastParry(room, attacker, target, hitPoint, now);
     } else {
       blocked = true;
-      const staminaCost = Math.ceil(base * (0.58 + hb.mult * 0.06) * (atk.weapon === 'hammer' ? 1.22 : 1));
-      if (target.stamina >= staminaCost) {
-        target.stamina -= staminaCost;
-        target.lastStaminaUse = now;
-        damage = 0;
-      } else {
-        guardBroken = true;
-        target.stamina = 0;
-        target.blocking = false;
-        target.lastStaminaUse = now;
-        target.stunnedUntil = now + GAME.guardBreakStunMs;
-        damage = Math.max(1, Math.round(damage * 0.55));
-      }
+      const guard = resolveBlock(target, atk, base, hb, damage, now);
+      damage = guard.damage;
+      guardBroken = guard.guardBroken;
     }
   }
 
   if (!blocked || guardBroken) {
-    target.health = Math.max(0, target.health - damage);
-    target.lastHitAt = now;
-    // A solid hit interrupts a wind-up and drops a guard.
-    target.attack = null;
-    target.blocking = false;
-    target.lastStaminaUse = now;
-    if (target.health <= 0) {
-      killed = true;
-      target.alive = false;
-      target.deaths += 1;
-      target.respawnAt = now + GAME.respawnMs;
-      target.blocking = false;
-      target.dodgeUntil = 0;
-      clearActions(target);
-      attacker.score += 1;
-      attacker.kills += 1;
+    killed = applyDamage(target, attacker, damage, now);
+    // A clean hit staggers the target; a guard break already set its own longer stun.
+    if (!guardBroken && !killed) {
+      target.stunnedUntil = Math.max(target.stunnedUntil, now + classHitStun(atkCls, atk.heavy));
     }
   }
 
+  broadcastHit(room, attacker, target, atk, atkCls, hb, { damage, parried, blocked, guardBroken, killed }, hitPoint, now);
+
+  if (killed) {
+    broadcastKill(room, attacker, target, atk, hb, now);
+    if (attacker.score >= GAME.scoreLimit) {
+      endRound(room, now);
+    }
+  }
+}
+
+/** A parry costs the defender a little stamina and stuns the attacker. */
+function stunAttackerAfterParry(attacker, target, now) {
+  target.stamina = Math.max(0, target.stamina - 8);
+  target.lastStaminaUse = now;
+  attacker.stunnedUntil = now + GAME.parryStunMs;
+  attacker.attack = null;
+  attacker.blocking = false;
+}
+
+function broadcastParry(room, attacker, target, hitPoint, now) {
+  broadcast(room, {
+    type: 'parry',
+    attacker: attacker.id,
+    defender: target.id,
+    t0: now,
+    stunUntil: attacker.stunnedUntil,
+    x: hitPoint.x,
+    y: hitPoint.y,
+    z: hitPoint.z,
+    dirX: Math.sin(attacker.rot),
+    dirZ: Math.cos(attacker.rot),
+  });
+}
+
+/** Blocked hit: spend stamina, or break the guard when stamina runs out. */
+function resolveBlock(target, atk, base, hb, damage, now) {
+  const staminaCost = Math.ceil(base * (0.58 + hb.mult * 0.06) * (atk.weapon === 'hammer' ? 1.22 : 1));
+  if (target.stamina >= staminaCost) {
+    target.stamina -= staminaCost;
+    target.lastStaminaUse = now;
+    return { damage: 0, guardBroken: false };
+  }
+  target.stamina = 0;
+  target.blocking = false;
+  target.lastStaminaUse = now;
+  target.stunnedUntil = now + GAME.guardBreakStunMs;
+  return { damage: Math.max(1, Math.round(damage * 0.55)), guardBroken: true };
+}
+
+/** Apply damage; a solid hit interrupts a wind-up and drops a guard. Returns true on a kill. */
+function applyDamage(target, attacker, damage, now) {
+  target.health = Math.max(0, target.health - damage);
+  target.attack = null;
+  target.blocking = false;
+  target.lastStaminaUse = now;
+  if (target.health > 0) return false;
+  target.alive = false;
+  target.deaths += 1;
+  target.respawnAt = now + GAME.respawnMs;
+  clearActions(target);
+  attacker.score += 1;
+  attacker.kills += 1;
+  return true;
+}
+
+function broadcastHit(room, attacker, target, atk, atkCls, hb, result, hitPoint, now) {
   const dx = target.x - attacker.x;
   const dz = target.z - attacker.z;
   const dl = Math.hypot(dx, dz) || 1;
-
   broadcast(room, {
     type: 'hit',
     attacker: attacker.id,
     target: target.id,
+    cls: atkCls,
     weapon: atk.weapon,
-    heavy,
-    damage,
+    heavy: atk.heavy,
+    damage: result.damage,
     zone: hb.zone,
     part: hb.part || null,
     mult: hb.mult,
-    blocked,
-    parried,
-    guardBroken,
-    killed,
+    blocked: result.blocked,
+    parried: result.parried,
+    guardBroken: result.guardBroken,
+    killed: result.killed,
     health: Math.round(target.health),
     stamina: Math.round(target.stamina),
+    stunUntil: target.alive ? target.stunnedUntil : 0,
+    stunMs: target.alive ? Math.max(0, Math.round(target.stunnedUntil - now)) : 0,
     dirX: dx / dl,
     dirZ: dz / dl,
     hx: hitPoint.x,
@@ -443,23 +487,38 @@ function applyHit(room, attacker, atk, target, hb, hitPoint, now) {
     tz: target.z,
     t: now,
   });
+}
 
-  if (killed) {
-    broadcast(room, {
-      type: 'kill',
-      killerId: attacker.id,
-      killerName: attacker.name,
-      victimId: target.id,
-      victimName: target.name,
-      weapon: atk.weapon,
-      heavy,
-      headshot: hb.zone === 'head',
-      t: now,
-    });
-    if (attacker.score >= GAME.scoreLimit) {
-      endRound(room, now);
-    }
+function broadcastKill(room, attacker, target, atk, hb, now) {
+  let dx = target.x - attacker.x;
+  let dz = target.z - attacker.z;
+  const dl = Math.hypot(dx, dz);
+  if (dl < 1e-4) {
+    dx = Math.sin(target.rot);
+    dz = Math.cos(target.rot);
+  } else {
+    dx /= dl;
+    dz /= dl;
   }
+  // The room host client simulates this ragdoll from these values and sends its poses
+  // back through the server, so every client shows the same fall.
+  const atkCls = atk.cls || attacker.cls;
+  broadcast(room, {
+    type: 'kill',
+    killerId: attacker.id,
+    killerName: attacker.name,
+    victimId: target.id,
+    victimName: target.name,
+    cls: atkCls,
+    weapon: atk.weapon,
+    heavy: atk.heavy,
+    headshot: hb.zone === 'head',
+    dirX: dx,
+    dirZ: dz,
+    power: classImpactPower(atkCls, atk.heavy),
+    authority: room.hostId,
+    t: now,
+  });
 }
 
 const ZONE_PRIORITY = { head: 3, torso: 2, limb: 1 };
@@ -507,42 +566,42 @@ function tickRoom(room, now) {
     const atk = p.attack;
     const busy = !!atk;
     if (!busy && now - p.lastStaminaUse > GAME.staminaRegenDelayMs && p.stunnedUntil <= now) {
-      const rate = p.blocking ? GAME.blockStaminaRegen : GAME.baseStaminaRegen;
-      p.stamina = Math.min(GAME.maxStamina, p.stamina + rate * (1 / GAME.tickRate));
+      const rate = p.blocking ? GAME.blockStaminaRegen : classStaminaRegen(p.cls);
+      p.stamina = Math.min(classMaxStamina(p.cls), p.stamina + rate * (1 / GAME.tickRate));
     }
 
-    if (!atk) continue;
-
-    // Attack timings are in seconds; `now` and atk.t0 are in milliseconds.
-    const t = (now - atk.t0) / 1000;
-    const activeStart = atk.timing.windup;
-    const activeEnd = atk.timing.windup + atk.timing.active;
-
-    if (atk.done) {
-      if (t >= atk.timing.total) p.attack = null;
-      continue;
-    }
-
-    if (t >= activeStart) {
-      const progress = clamp((t - activeStart) / atk.timing.active, 0, 1);
-      const cur = tipAt(p.x, p.z, p.rot, atk.aim, atk.weapon, progress, atk.heavy);
-      const hiltCur = hiltAt(p.x, p.z, p.rot, atk.aim, atk.weapon, progress, atk.heavy);
-      if (!atk.prevTip) {
-        // Start the swept ray at the beginning of the active arc so the first tick cannot skip it.
-        atk.prevTip = tipAt(p.x, p.z, p.rot, atk.aim, atk.weapon, 0, atk.heavy);
-        atk.prevHilt = hiltAt(p.x, p.z, p.rot, atk.aim, atk.weapon, 0, atk.heavy);
-      }
-      sweepAttack(room, p, atk, atk.prevTip, cur, atk.prevHilt, hiltCur, now);
-      if (p.attack !== atk) continue; // interrupted by a parry
-      atk.prevTip = cur;
-      atk.prevHilt = hiltCur;
-      atk.lastProgress = progress;
-      if (progress >= 1 || t >= activeEnd) {
-        atk.done = true;
-      }
-    }
-    if (t >= atk.timing.total) p.attack = null;
+    if (atk) updateAttack(room, p, atk, now);
   }
+}
+
+/** Advance one swing: sweep the active arc once, then drop the attack at the end. */
+function updateAttack(room, p, atk, now) {
+  // Attack timings are in seconds; `now` and atk.t0 are in milliseconds.
+  const t = (now - atk.t0) / 1000;
+  if (atk.done) {
+    if (t >= atk.timing.total) p.attack = null;
+    return;
+  }
+  if (t >= atk.timing.windup) sweepActiveArc(room, p, atk, t, now);
+  if (p.attack === atk && t >= atk.timing.total) p.attack = null;
+}
+
+function sweepActiveArc(room, p, atk, t, now) {
+  const activeStart = atk.timing.windup;
+  const activeEnd = activeStart + atk.timing.active;
+  const progress = clamp((t - activeStart) / atk.timing.active, 0, 1);
+  const cur = tipAt(p.x, p.z, p.rot, atk.aim, atk.weapon, progress, atk.heavy);
+  const hiltCur = hiltAt(p.x, p.z, p.rot, atk.aim, atk.weapon, progress, atk.heavy);
+  if (!atk.prevTip) {
+    // Start the swept ray at the beginning of the active arc so the first tick cannot skip it.
+    atk.prevTip = tipAt(p.x, p.z, p.rot, atk.aim, atk.weapon, 0, atk.heavy);
+    atk.prevHilt = hiltAt(p.x, p.z, p.rot, atk.aim, atk.weapon, 0, atk.heavy);
+  }
+  sweepAttack(room, p, atk, atk.prevTip, cur, atk.prevHilt, hiltCur, now);
+  if (p.attack !== atk) return; // interrupted by a parry
+  atk.prevTip = cur;
+  atk.prevHilt = hiltCur;
+  if (progress >= 1 || t >= activeEnd) atk.done = true;
 }
 
 function tick() {
@@ -633,63 +692,24 @@ wss.on('connection', (ws) => {
   ws.on('error', () => {});
 });
 
+const MESSAGE_HANDLERS = {
+  setLoadout: handleSetLoadout,
+  start: handleStart,
+  state: handleState,
+  attack: handleAttack,
+  block: handleBlock,
+  dodge: handleDodge,
+  ragdoll: handleRagdoll,
+  leave: handleLeave,
+};
+
 function handleMessage(ws, msg, now) {
   if (msg.type === 'ping') {
     send(ws, { type: 'pong', t: msg.t });
     return;
   }
-
   if (msg.type === 'hello') {
-    if (ws.meta.playerId) return;
-    const name = sanitizeName(msg.name);
-    const weapon = pickWeapon(msg.weapon);
-    const armor = pickArmor(msg.armor);
-    let room = null;
-    const requested = typeof msg.room === 'string' ? msg.room.trim().toUpperCase() : '';
-    if (requested) {
-      room = rooms.get(requested);
-      if (!room) {
-        send(ws, { type: 'error', code: 'ROOM_NOT_FOUND', message: `Room ${requested} does not exist. Check the code or create a new room.` });
-        return;
-      }
-    } else {
-      let code = makeRoomCode();
-      while (rooms.has(code)) code = makeRoomCode();
-      room = createRoom(code);
-    }
-    if (room.players.size >= GAME.maxPlayers) {
-      send(ws, { type: 'error', code: 'ROOM_FULL', message: 'This room already has 6 players.' });
-      return;
-    }
-    const p = makePlayer(room, ws, { name, weapon, armor });
-    if (!room.hostId) room.hostId = p.id;
-    room.players.set(p.id, p);
-    ws.meta = { room: room.code, playerId: p.id };
-
-    if (room.phase === 'playing') {
-      // Late joiners enter the running round immediately.
-      respawnPlayer(room, p, now, true);
-    } else {
-      const s = SPAWNS[p.slot];
-      p.x = s.x;
-      p.z = s.z;
-      p.rot = s.rot;
-    }
-
-    send(ws, {
-      type: 'welcome',
-      you: { id: p.id, name: p.name, slot: p.slot, weapon: p.weapon, armor: p.armor },
-      room: room.code,
-      host: room.hostId === p.id,
-      config: {
-        maxPlayers: GAME.maxPlayers,
-        roundSeconds: GAME.roundSeconds,
-        scoreLimit: GAME.scoreLimit,
-      },
-      snapshot: serializeRoom(room, now),
-    });
-    broadcast(room, { type: 'notice', event: 'join', name: p.name }, p.id);
-    sendSnapshot(room, now);
+    handleHello(ws, msg, now);
     return;
   }
 
@@ -698,153 +718,232 @@ function handleMessage(ws, msg, now) {
   const p = room && playerId ? room.players.get(playerId) : null;
   if (!room || !p) return;
 
-  switch (msg.type) {
-    case 'setLoadout': {
-      if (room.phase === 'playing' && p.alive) {
-        send(ws, { type: 'error', code: 'LOADOUT_LOCKED', message: 'You can change gear in the lobby or while waiting to respawn.' });
-        return;
-      }
-      p.weapon = pickWeapon(msg.weapon);
-      p.armor = pickArmor(msg.armor);
-      clearActions(p);
-      sendSnapshot(room, now);
-      break;
-    }
+  const handler = MESSAGE_HANDLERS[msg.type];
+  if (handler) handler(ws, room, p, msg, now);
+}
 
-    case 'start': {
-      if (p.id !== room.hostId) {
-        send(ws, { type: 'error', code: 'NOT_HOST', message: 'Only the room host can start the round.' });
-        return;
-      }
-      if (room.phase === 'playing') return;
-      startRound(room, now);
-      break;
+function handleHello(ws, msg, now) {
+  if (ws.meta.playerId) return;
+  const name = sanitizeName(msg.name);
+  const cls = pickClassId(msg.cls);
+  let room = null;
+  const requested = typeof msg.room === 'string' ? msg.room.trim().toUpperCase() : '';
+  if (requested) {
+    room = rooms.get(requested);
+    if (!room) {
+      send(ws, { type: 'error', code: 'ROOM_NOT_FOUND', message: `Room ${requested} does not exist. Check the code or create a new room.` });
+      return;
     }
-
-    case 'state': {
-      const dt = clamp((now - (p.lastStateAt || now)) / 1000, 0.01, 0.3);
-      p.lastStateAt = now;
-      p.lastInputAt = now;
-      let nx = Number(msg.x);
-      let nz = Number(msg.z);
-      if (!Number.isFinite(nx) || !Number.isFinite(nz)) return;
-      nx = clamp(nx, -ARENA.groundSize, ARENA.groundSize);
-      nz = clamp(nz, -ARENA.groundSize, ARENA.groundSize);
-      const dx = nx - p.x;
-      const dz = nz - p.z;
-      const dist = Math.hypot(dx, dz);
-      let cap = GAME.runSpeed;
-      if (p.attack) cap = GAME.runSpeed * (p.attack.heavy ? GAME.heavyMoveMult : GAME.attackMoveMult) + 3.4;
-      if (p.blocking) cap = Math.max(cap, GAME.runSpeed * GAME.blockMoveMult);
-      if (msg.dodging || now < p.dodgeUntil) cap = 12.5;
-      if (now < p.stunnedUntil) cap = 0.8;
-      if (room.phase !== 'playing') cap = 0.8;
-      cap += 0.45;
-      const maxDist = cap * dt + 0.18;
-      if (dist > maxDist) {
-        nx = p.x + (dx / dist) * maxDist;
-        nz = p.z + (dz / dist) * maxDist;
-      }
-      // Do not let a laggy client teleport inside a pillar.
-      const safe = resolvePlayerCollisions(nx, nz, ARENA.playerRadius);
-      p.vx = (safe.x - p.x) / dt;
-      p.vz = (safe.z - p.z) / dt;
-      p.x = safe.x;
-      p.z = safe.z;
-      if (Number.isFinite(msg.rot)) {
-        p.rot = (msg.rot + Math.PI * 2) % (Math.PI * 2);
-      }
-      if (Number.isFinite(msg.aim)) p.aim = clamp(msg.aim, -1, 1);
-      break;
-    }
-
-    case 'attack': {
-      if (room.phase !== 'playing') return;
-      p.seq = Number.isFinite(msg.seq) ? msg.seq : p.seq + 1;
-      const reject = (reason) => send(ws, { type: 'attackRejected', seq: msg.seq, reason });
-      if (!p.alive) return reject('dead');
-      if (now < p.stunnedUntil) return reject('stunned');
-      if (now < p.dodgeUntil) return reject('dodging');
-      if (p.blocking) return reject('blocking');
-      if (p.attack) return reject('busy');
-      const heavy = !!msg.heavy;
-      const cost = attackStamina(p.weapon, heavy);
-      if (p.stamina < cost) return reject('stamina');
-      const aim = clamp(Number.isFinite(msg.aim) ? msg.aim : p.aim, -1, 1);
-      const timing = attackTiming(p.weapon, heavy);
-      const atk = {
-        id: room.nextAttackId++,
-        seq: msg.seq,
-        weapon: p.weapon,
-        heavy,
-        aim,
-        t0: now,
-        timing,
-        prevTip: null,
-        hitSet: new Set(),
-        done: false,
-        lastProgress: 0,
-      };
-      p.attack = atk;
-      p.stamina = Math.max(0, p.stamina - cost);
-      p.lastStaminaUse = now;
-      // Broadcast now so every client schedules the same visible swing.
-      broadcast(room, {
-        type: 'attack',
-        id: p.id,
-        seq: msg.seq,
-        attackId: atk.id,
-        weapon: atk.weapon,
-        heavy,
-        aim,
-        t0: now,
-        duration: timing.total,
-        windup: timing.windup,
-        active: timing.active,
-      });
-      break;
-    }
-
-    case 'block': {
-      if (room.phase !== 'playing') return;
-      if (msg.active) {
-        if (!p.alive || now < p.stunnedUntil) return;
-        if (p.blocking) return;
-        if (p.stamina <= 2) return;
-        p.blocking = true;
-        p.blockStart = now;
-        p.attack = null; // raising a guard cancels the current swing
-      } else {
-        p.blocking = false;
-      }
-      break;
-    }
-
-    case 'dodge': {
-      if (room.phase !== 'playing') return;
-      if (!p.alive || now < p.stunnedUntil || now < p.dodgeReadyAt) return;
-      if (p.stamina < GAME.dodgeStamina) return;
-      p.stamina -= GAME.dodgeStamina;
-      p.lastStaminaUse = now;
-      p.dodgeUntil = now + GAME.dodgeMs;
-      p.dodgeReadyAt = now + GAME.dodgeCooldownMs;
-      p.attack = null;
-      p.blocking = false;
-      const dx = Number.isFinite(msg.dx) ? msg.dx : 0;
-      const dz = Number.isFinite(msg.dz) ? msg.dz : 0;
-      const l = Math.hypot(dx, dz) || 1;
-      broadcast(room, { type: 'dodge', id: p.id, dx: dx / l, dz: dz / l, t0: now });
-      break;
-    }
-
-    case 'leave': {
-      ws.close();
-      break;
-    }
-
-    default:
-      break;
+  } else {
+    let code = makeRoomCode();
+    while (rooms.has(code)) code = makeRoomCode();
+    room = createRoom(code);
   }
+  if (room.players.size >= GAME.maxPlayers) {
+    send(ws, { type: 'error', code: 'ROOM_FULL', message: 'This room already has 6 players.' });
+    return;
+  }
+  const p = makePlayer(room, ws, { name, cls });
+  if (!room.hostId) room.hostId = p.id;
+  room.players.set(p.id, p);
+  ws.meta = { room: room.code, playerId: p.id };
+
+  if (room.phase === 'playing') {
+    // Late joiners enter the running round immediately.
+    respawnPlayer(room, p, now, true);
+  } else {
+    const s = SPAWNS[p.slot];
+    p.x = s.x;
+    p.z = s.z;
+    p.rot = s.rot;
+  }
+
+  send(ws, {
+    type: 'welcome',
+    you: { id: p.id, name: p.name, slot: p.slot, cls: p.cls, weapon: p.weapon },
+    room: room.code,
+    host: room.hostId === p.id,
+    config: {
+      maxPlayers: GAME.maxPlayers,
+      roundSeconds: GAME.roundSeconds,
+      scoreLimit: GAME.scoreLimit,
+    },
+    snapshot: serializeRoom(room, now),
+  });
+  broadcast(room, { type: 'notice', event: 'join', name: p.name }, p.id);
+  sendSnapshot(room, now);
+}
+
+function handleSetLoadout(ws, room, p, msg, now) {
+  // The picked class stays the same for the whole match: only the lobby and the
+  // end screen (phase "ended") accept a class change.
+  if (!canChangeClass(room.phase)) {
+    send(ws, { type: 'error', code: 'CLASS_LOCKED', message: 'Your class is locked for the whole round. Pick a new class in the lobby before the next match.' });
+    return;
+  }
+  const cls = pickClassId(msg.cls);
+  if (cls === p.cls) return;
+  p.cls = cls;
+  p.weapon = CLASSES[cls].weapon;
+  p.health = classMaxHealth(cls);
+  p.stamina = classMaxStamina(cls);
+  clearActions(p);
+  sendSnapshot(room, now);
+}
+
+function handleStart(ws, room, p, msg, now) {
+  if (p.id !== room.hostId) {
+    send(ws, { type: 'error', code: 'NOT_HOST', message: 'Only the room host can start the round.' });
+    return;
+  }
+  if (room.phase === 'playing') return;
+  startRound(room, now);
+}
+
+function handleState(ws, room, p, msg, now) {
+  updatePlayerState(room, p, msg, now);
+}
+
+/** Apply a client position/facing update, clamped to the speed cap for the current action. */
+function updatePlayerState(room, p, msg, now) {
+  const dt = clamp((now - (p.lastStateAt || now)) / 1000, 0.01, 0.3);
+  p.lastStateAt = now;
+  let nx = Number(msg.x);
+  let nz = Number(msg.z);
+  if (!Number.isFinite(nx) || !Number.isFinite(nz)) return;
+  nx = clamp(nx, -ARENA.groundSize, ARENA.groundSize);
+  nz = clamp(nz, -ARENA.groundSize, ARENA.groundSize);
+  const dx = nx - p.x;
+  const dz = nz - p.z;
+  const dist = Math.hypot(dx, dz);
+  const maxDist = stateSpeedCap(room, p, msg, now) * dt + STATE_CAP.distanceSlack;
+  if (dist > maxDist) {
+    nx = p.x + (dx / dist) * maxDist;
+    nz = p.z + (dz / dist) * maxDist;
+  }
+  // Do not let a laggy client teleport inside a pillar.
+  const safe = resolvePlayerCollisions(nx, nz, ARENA.playerRadius);
+  p.vx = (safe.x - p.x) / dt;
+  p.vz = (safe.z - p.z) / dt;
+  p.x = safe.x;
+  p.z = safe.z;
+  if (Number.isFinite(msg.rot)) {
+    p.rot = (msg.rot + Math.PI * 2) % (Math.PI * 2);
+  }
+  if (Number.isFinite(msg.aim)) p.aim = clamp(msg.aim, -1, 1);
+}
+
+/** Largest distance per second a client may move in one state message. */
+function stateSpeedCap(room, p, msg, now) {
+  const run = classRunSpeed(p.cls);
+  let cap = run;
+  if (p.attack) cap = run * (p.attack.heavy ? GAME.heavyMoveMult : GAME.attackMoveMult) + STATE_CAP.attackMargin;
+  if (p.blocking) cap = Math.max(cap, run * GAME.blockMoveMult);
+  if (msg.dodging || now < p.dodgeUntil) cap = STATE_CAP.dodge;
+  if (now < p.stunnedUntil) cap = STATE_CAP.stunned;
+  if (room.phase !== 'playing') cap = STATE_CAP.stunned;
+  return cap + STATE_CAP.runMargin;
+}
+
+function handleAttack(ws, room, p, msg, now) {
+  if (room.phase !== 'playing') return;
+  p.seq = Number.isFinite(msg.seq) ? msg.seq : p.seq + 1;
+  const reject = (reason) => send(ws, { type: 'attackRejected', seq: msg.seq, reason });
+  if (!p.alive) return reject('dead');
+  if (now < p.stunnedUntil) return reject('stunned');
+  if (now < p.dodgeUntil) return reject('dodging');
+  if (p.blocking) return reject('blocking');
+  if (p.attack) return reject('busy');
+  const heavy = !!msg.heavy;
+  const cost = classAttackStamina(p.cls, heavy);
+  if (p.stamina < cost) return reject('stamina');
+  // Accept the attacker's current position and facing with the swing, so a moving or
+  // turning client hits from where it is at the moment of the click, not from its last
+  // periodic state update.
+  if (Number.isFinite(msg.x) && Number.isFinite(msg.z)) {
+    updatePlayerState(room, p, msg, now);
+  }
+  const aim = clamp(Number.isFinite(msg.aim) ? msg.aim : p.aim, -1, 1);
+  p.aim = aim;
+  const timing = classAttackTiming(p.cls, heavy);
+  p.attack = {
+    seq: msg.seq,
+    cls: p.cls,
+    weapon: p.weapon,
+    heavy,
+    aim,
+    t0: now,
+    timing,
+    prevTip: null,
+    hitSet: new Set(),
+    done: false,
+  };
+  p.stamina = Math.max(0, p.stamina - cost);
+  p.lastStaminaUse = now;
+  // Broadcast now so every client schedules the same visible swing.
+  broadcast(room, {
+    type: 'attack',
+    id: p.id,
+    seq: msg.seq,
+    cls: p.cls,
+    weapon: p.attack.weapon,
+    heavy,
+    aim,
+    t0: now,
+    duration: timing.total,
+    windup: timing.windup,
+    active: timing.active,
+  });
+}
+
+function handleBlock(ws, room, p, msg, now) {
+  if (room.phase !== 'playing') return;
+  if (msg.active) {
+    if (!p.alive || now < p.stunnedUntil) return;
+    if (p.blocking) return;
+    if (p.stamina <= 2) return;
+    p.blocking = true;
+    p.blockStart = now;
+    p.attack = null; // raising a guard cancels the current swing
+  } else {
+    p.blocking = false;
+  }
+}
+
+function handleDodge(ws, room, p, msg, now) {
+  if (room.phase !== 'playing') return;
+  if (!p.alive || now < p.stunnedUntil || now < p.dodgeReadyAt) return;
+  if (p.stamina < GAME.dodgeStamina) return;
+  p.stamina -= GAME.dodgeStamina;
+  p.lastStaminaUse = now;
+  p.dodgeUntil = now + GAME.dodgeMs;
+  p.dodgeReadyAt = now + GAME.dodgeCooldownMs;
+  p.attack = null;
+  p.blocking = false;
+  const dx = Number.isFinite(msg.dx) ? msg.dx : 0;
+  const dz = Number.isFinite(msg.dz) ? msg.dz : 0;
+  const l = Math.hypot(dx, dz) || 1;
+  broadcast(room, { type: 'dodge', id: p.id, dx: dx / l, dz: dz / l, t0: now });
+}
+
+/** Ragdoll pose relay: only the room host may drive a dead body's fall. */
+function handleRagdoll(ws, room, p, msg, now) {
+  if (p.id !== room.hostId) return;
+  const victim = room.players.get(msg.victimId);
+  if (!victim || victim.alive) return;
+  if (!Array.isArray(msg.parts) || msg.parts.length > 12) return;
+  const parts = [];
+  for (const part of msg.parts) {
+    if (!Array.isArray(part) || part.length !== 7) return;
+    const nums = part.map(Number);
+    if (nums.some((v) => !Number.isFinite(v))) return;
+    parts.push(nums.map((v) => Math.round(v * 1000) / 1000));
+  }
+  broadcast(room, { type: 'ragdoll', victimId: msg.victimId, parts, settled: !!msg.settled }, p.id);
+}
+
+function handleLeave(ws) {
+  ws.close();
 }
 
 server.listen(PORT, '0.0.0.0', () => {

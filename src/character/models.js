@@ -1,59 +1,60 @@
-// Loads the rigged KayKit fighter models (CC0, see CREDITS.md) and fits them to the
-// game's existing hitbox heights. The world-space hitboxes and weapon reach in
+// Loads the rigged KayKit fighter models and their shared animation clips
+// (Adventurers 2.0 + Character Animations 1.1, CC0, see CREDITS.md) and fits them
+// to the game's existing hitbox heights. The world-space hitboxes and weapon reach in
 // shared/config.js are NOT changed; the model is only scaled/positioned to match.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { CLASSES, getClass } from '../shared/config.js';
 import { buildWeaponMesh } from '../gfx/weapons.js';
 
-// Armor set -> model. vanguard = light leather (Rogue), sentinel = medium fur/iron
-// (Barbarian), ironclad = heavy plate (Knight). All three share one skeleton and
-// one animation set, so the fighters stay in one visual style.
-export const ARMOR_MODEL = {
-  vanguard: 'Rogue',
-  sentinel: 'Barbarian',
-  ironclad: 'Knight',
-};
+// Class -> model. duelist = Rogue, raider = Barbarian, warden = Rogue_Hooded,
+// juggernaut = Knight. All four use the same Rig_Medium skeleton and the same
+// animation library, so they share one visual style and scale.
+const CLASS_MODEL = Object.fromEntries(Object.values(CLASSES).map((c) => [c.id, c.model]));
+
+// Animation clip libraries for the Rig_Medium skeleton (names match the character bones).
+const ANIMATION_PACKS = [
+  'Rig_Medium_General', // Idle_A, Walking_A, Hit_A/B, Death_A
+  'Rig_Medium_MovementBasic', // Running_A, strafes, jumps
+  'Rig_Medium_MovementAdvanced', // Dodge_*, Walking_Backwards
+  'Rig_Medium_CombatMelee', // Melee_* attacks, blocking
+];
 
 const MODEL_URL = (name) => `/models/${name}.glb`;
 
-// Built-in prop meshes that ship in the GLB (weapons/shields/mugs). The game uses its
-// own weapon meshes, so these are hidden.
-const HIDDEN_PROPS = new Set([
-  '1H_Sword',
-  '1H_Sword_Offhand',
-  '2H_Sword',
-  '1H_Axe',
-  '1H_Axe_Offhand',
-  '2H_Axe',
-  'Mug',
-  'Knife',
-  'Knife_Offhand',
-  'Throwable',
-  '1H_Crossbow',
-  '2H_Crossbow',
-  'Round_Shield',
-  'Badge_Shield',
-  'Rectangle_Shield',
-  'Spike_Shield',
-  'Barbarian_Round_Shield',
-]);
-
 // Used when the GLB files cannot be loaded: a plain stand-in so the game still runs.
-const FALLBACK_COLORS = { vanguard: 0x7a5a3c, sentinel: 0x8c96a3, ironclad: 0x3a3f48 };
+const FALLBACK_COLORS = { duelist: 0x3f6a4d, raider: 0x9a6a45, warden: 0x3d6252, juggernaut: 0x8c96a3 };
 
 const templateCache = new Map();
+const clipCache = new Map();
 let loadPromise = null;
 
 export function preloadCharacterModels() {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     const loader = new GLTFLoader();
-    const names = [...new Set(Object.values(ARMOR_MODEL))];
+    // Load the shared animation clips once. Clips drive any character because every
+    // model uses the same bone names (root, hips, spine, chest, head, ...).
+    await Promise.all(
+      ANIMATION_PACKS.map(async (pack) => {
+        try {
+          const gltf = await loader.loadAsync(MODEL_URL(pack));
+          for (const clip of gltf.animations) {
+            if (!clipCache.has(clip.name)) clipCache.set(clip.name, clip);
+          }
+        } catch (err) {
+          console.warn(`[models] could not load ${pack}.glb, some animations will be missing`, err);
+        }
+      }),
+    );
+    const clips = [...clipCache.values()];
+    const names = [...new Set(Object.values(CLASS_MODEL))];
     await Promise.all(
       names.map(async (name) => {
         try {
           const gltf = await loader.loadAsync(MODEL_URL(name));
+          gltf.animations = clips;
           templateCache.set(name, gltf);
           measureTemplate(name, gltf);
         } catch (err) {
@@ -70,10 +71,10 @@ export function preloadCharacterModels() {
 const fitCache = new Map();
 
 function measureTemplate(name, gltf) {
-  // Put the model in its Idle pose at t = 0, measure its bounds, then restore.
+  // Put the model in its idle pose, measure its bounds, then restore.
   const root = gltf.scene;
   const mixer = new THREE.AnimationMixer(root);
-  const idle = gltf.animations.find((a) => a.name === 'Idle');
+  const idle = gltf.animations.find((a) => a.name === 'Idle_A');
   if (idle) {
     mixer.clipAction(idle).play();
     mixer.setTime(0.35);
@@ -116,14 +117,38 @@ function fitFor(name) {
   return { scale, y: -box.min.y * scale };
 }
 
-function prepMaterials(model, csm, lite) {
+/**
+ * Skinned parts are culled as one figure: every skinned mesh gets the same generous
+ * bounding sphere around the whole model (in its own local space), so a fighter that
+ * is off screen costs no draw calls, and an on-screen one never loses a limb.
+ */
+function figureBounds(modelName) {
+  const box = fitCache.get(modelName);
+  const center = new THREE.Vector3(0, 0.95, 0);
+  let radius = 1.5;
+  if (box) {
+    box.getCenter(center);
+    radius = box.getSize(new THREE.Vector3()).length() * 0.5 * 1.2 + 0.15;
+  }
+  return { center, radius };
+}
+
+function prepMaterials(model, csm, lite, bounds = null) {
   const mats = [];
   const seen = new Map();
+  model.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4();
   model.traverse((o) => {
-    if (!o.isMesh) return;
+    if (!o.isMesh || !o.isSkinnedMesh) return;
     o.castShadow = true;
     o.receiveShadow = true;
-    o.frustumCulled = false;
+    o.frustumCulled = true;
+    if (bounds) {
+      inv.copy(o.matrixWorld).invert();
+      const localCenter = bounds.center.clone().applyMatrix4(inv);
+      const s = o.matrixWorld.getMaxScaleOnAxis() || 1;
+      o.boundingSphere = new THREE.Sphere(localCenter, bounds.radius / s);
+    }
     const src = o.material;
     let mat = seen.get(src);
     if (!mat) {
@@ -134,10 +159,11 @@ function prepMaterials(model, csm, lite) {
         mat = new THREE.MeshLambertMaterial({ map, color: src.color.clone() });
       } else {
         mat = src.clone();
-        mat.side = THREE.FrontSide;
+        mat.side = src.side;
         if (map) mat.map.needsUpdate = true;
-        mat.metalness = 0.15;
-        mat.roughness = 0.72;
+        // The pack is hand-painted: keep it mostly matte with a soft sheen.
+        mat.metalness = 0.08;
+        mat.roughness = 0.62;
         mat.envMapIntensity = 0.55;
       }
       if (csm) csm.setupMaterial(mat);
@@ -154,11 +180,11 @@ function fallbackMaterial(params, lite) {
   return lite ? new THREE.MeshLambertMaterial(params) : new THREE.MeshStandardMaterial(params);
 }
 
-function buildFallback({ armor, weapon, weaponMats, color, lite }) {
+function buildFallback({ cls, weapon, weaponMats, color, lite }) {
   const group = new THREE.Group();
   group.name = 'character-fallback';
-  const base = new THREE.Color(FALLBACK_COLORS[armor] || 0x777777);
-  const mat = fallbackMaterial({ color: base, roughness: 0.8, metalness: armor === 'ironclad' ? 0.5 : 0.1 }, lite);
+  const base = new THREE.Color(FALLBACK_COLORS[cls] || 0x777777);
+  const mat = fallbackMaterial({ color: base, roughness: 0.8, metalness: cls === 'juggernaut' ? 0.4 : 0.1 }, lite);
   const trim = fallbackMaterial({ color: new THREE.Color(color || 0x2f7fa8), roughness: 0.8 }, lite);
   const skin = fallbackMaterial({ color: 0xb98d70, roughness: 0.8 }, lite);
   const add = (geo, m, x, y, z) => {
@@ -169,7 +195,7 @@ function buildFallback({ armor, weapon, weaponMats, color, lite }) {
     group.add(mesh);
     return mesh;
   };
-  const heavy = armor === 'ironclad' ? 1.12 : armor === 'sentinel' ? 1.04 : 1;
+  const heavy = cls === 'juggernaut' ? 1.12 : cls === 'raider' ? 1.04 : 1;
   add(new THREE.CapsuleGeometry(0.22 * heavy, 0.42, 4, 10), mat, 0, 1.18, 0);
   add(new THREE.SphereGeometry(0.16, 14, 10), skin, 0, 1.7, 0);
   add(new THREE.BoxGeometry(0.5 * heavy, 0.12, 0.3), trim, 0, 1.45, 0);
@@ -199,30 +225,32 @@ function buildFallback({ armor, weapon, weaponMats, color, lite }) {
 }
 
 /**
- * Build one fighter rig. `armor`, `weapon` and `color` follow shared/config.js.
+ * Build one fighter rig. `cls` and `weapon` follow shared/config.js.
  * Returns an object consumed by CharacterAnimator and PlayerView.
  */
-export function buildFighter({ armor, weapon, color, csm, weaponMats, lite = false, fallbackOnly = false }) {
-  const modelName = ARMOR_MODEL[armor] || ARMOR_MODEL.vanguard;
+export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false, fallbackOnly = false }) {
+  const classId = CLASSES[cls] ? cls : 'duelist';
+  const modelName = CLASS_MODEL[classId] || CLASS_MODEL.duelist;
+  const weaponId = weapon || getClass(classId).weapon;
   const template = fallbackOnly ? null : templateCache.get(modelName);
-  const weaponGroup = buildWeaponMesh(weapon, weaponMats);
 
   if (!template) {
-    const fb = buildFallback({ armor, weapon, weaponMats, color, lite });
-    return makeRig({ ...fb, armor, weapon, clips: null, mixer: null });
+    // buildFallback creates its own weapon mesh; do not build a second one here.
+    const fb = buildFallback({ cls: classId, weapon: weaponId, weaponMats, color, lite });
+    return makeRig({ ...fb, cls: classId, weapon: weaponId, clips: null, mixer: null });
   }
 
+  const weaponGroup = buildWeaponMesh(weaponId, weaponMats);
   const model = cloneSkinned(template.scene);
   const tint = new THREE.Color(color || 0x888888).lerp(new THREE.Color(0xffffff), 0.25);
-  const mats = prepMaterials(model, csm, lite);
+  const mats = prepMaterials(model, csm, lite, figureBounds(modelName));
 
-  // Hide the weapons/props that ship inside the GLB. Note: GLTFLoader strips dots from
-  // node names (hand.r -> handr), so lookups accept both spellings.
+  // Find bones by name. GLTFLoader strips dots from node names (hand.r -> handr),
+  // so lookups accept both spellings.
   const nodes = {};
   model.traverse((o) => {
     nodes[o.name] = o;
     nodes[o.name.replace(/\./g, '')] = o;
-    if (HIDDEN_PROPS.has(o.name)) o.visible = false;
   });
   const find = (name) => nodes[name] || nodes[name.replace(/\./g, '')] || null;
 
@@ -271,42 +299,98 @@ export function buildFighter({ armor, weapon, color, csm, weaponMats, lite = fal
     footR: find('foot.r'),
   };
 
-  // Clean animation clips: remove root translation so locomotion stays in place
-  // (the game moves the character group itself).
-  const clips = template.animations.map((clip) => {
+  const clips = stripRootTranslation(template);
+  // Player colour armband on the left upper arm, so two fighters with the same class
+  // are still easy to tell apart (the model textures keep their own palette).
+  const ownedGeos = [];
+  if (boneMap.upperArmL) addArmband(boneMap.upperArmL, { tint, lite, csm, mats, ownedGeos });
+
+  const mixer = new THREE.AnimationMixer(model);
+
+  return makeRig({
+    group,
+    weaponGroup,
+    mats,
+    bones: boneMap,
+    clips,
+    mixer,
+    mixerRoot: model,
+    ownedGeos,
+    cls: classId,
+    weapon: weaponId,
+    fallback: false,
+  });
+}
+
+/** Clean animation clips: remove root translation so locomotion stays in place
+ *  (the game moves the character group itself). */
+function stripRootTranslation(template) {
+  return template.animations.map((clip) => {
     const c = clip.clone();
     c.tracks = c.tracks.filter((t) => {
       const tn = t.name.split('.')[0];
       if (tn === 'root' && t.name.endsWith('.position')) return false;
+      if (tn.endsWith('_Body') || tn.includes('Mannequin_')) return false;
       return true;
     });
     return c;
   });
-  // Player colour armband on the left upper arm, so fighters in the same armor set
-  // are still easy to tell apart (the model textures keep their own palette).
-  if (boneMap.upperArmL) {
-    const bandMat = new THREE.MeshLambertMaterial({
-      color: tint,
-      emissive: tint.clone().multiplyScalar(lite ? 0.3 : 0.22),
-      emissiveIntensity: 1,
-    });
-    if (!lite) {
-      bandMat.roughness = 0.65;
-      bandMat.metalness = 0.05;
-    }
-    bandMat.userData.baseEmissive = bandMat.emissive.clone();
-    if (csm) csm.setupMaterial(bandMat);
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.022, 8, 18), bandMat);
-    band.rotation.x = Math.PI / 2;
-    band.position.set(0, 0.1, 0);
-    band.castShadow = true;
-    boneMap.upperArmL.add(band);
-    mats.push(bandMat);
+}
+
+/** Player colour armband on the left upper arm. */
+function addArmband(bone, { tint, lite, csm, mats, ownedGeos }) {
+  const bandMat = new THREE.MeshLambertMaterial({
+    color: tint,
+    emissive: tint.clone().multiplyScalar(lite ? 0.3 : 0.22),
+    emissiveIntensity: 1,
+  });
+  if (!lite) {
+    bandMat.roughness = 0.65;
+    bandMat.metalness = 0.05;
   }
+  bandMat.userData.baseEmissive = bandMat.emissive.clone();
+  if (csm) csm.setupMaterial(bandMat);
+  const bandGeo = new THREE.TorusGeometry(0.082, 0.022, 8, 18);
+  ownedGeos.push(bandGeo);
+  const band = new THREE.Mesh(bandGeo, bandMat);
+  band.rotation.x = Math.PI / 2;
+  band.position.set(0, 0.1, 0);
+  band.castShadow = true;
+  bone.add(band);
+  mats.push(bandMat);
+}
 
-  const mixer = new THREE.AnimationMixer(model);
+function flashRig(mats, v) {
+  const f = Math.max(0, Math.min(2, v || 0));
+  for (const m of mats) {
+    if (!m.emissive) continue;
+    const b = m.userData.baseEmissive;
+    if (b) m.emissive.setRGB(b.r + 1.15 * f, b.g + 0.36 * f, b.b + 0.14 * f);
+    else m.emissive.setRGB(1.15 * f, 0.36 * f, 0.14 * f);
+  }
+}
 
-  return makeRig({ group, weaponGroup, mats, bones: boneMap, clips, mixer, armor, weapon, fallback: false });
+function disposeRig(rig, base) {
+  rig.group.parent?.remove(rig.group);
+  // Free the animation rig: stop every action and drop the cached clips and root.
+  if (base.mixer) {
+    base.mixer.stopAllAction();
+    if (base.mixerRoot) base.mixer.uncacheRoot(base.mixerRoot);
+    rig.mixer = null;
+    rig.clips = null;
+  }
+  // Per-fighter geometries (armband) and the held weapon built for this fighter.
+  for (const g of base.ownedGeos || []) g.dispose?.();
+  if (base.weaponGroup) {
+    base.weaponGroup.traverse((o) => {
+      if (!o.isMesh) return;
+      o.geometry?.dispose?.();
+      const m = o.material;
+      if (m && m.userData && m.userData.owned) m.dispose?.();
+    });
+  }
+  // Materials: cloned model materials + band material. Shared textures stay.
+  for (const m of base.mats) m.dispose?.();
 }
 
 function makeRig(base) {
@@ -315,20 +399,15 @@ function makeRig(base) {
     weaponGroup: base.weaponGroup,
     mats: base.mats,
     bones: base.bones || {},
-    armor: base.armor,
+    cls: base.cls,
+    armor: base.cls, // kept as an alias for older call sites
     weaponId: base.weapon,
     clips: base.clips,
     mixer: base.mixer,
     fallback: !!base.fallback,
     fallbackArms: base.fallbackArms || null,
     setFlash(v) {
-      const f = Math.max(0, Math.min(2, v || 0));
-      for (const m of base.mats) {
-        if (!m.emissive) continue;
-        const b = m.userData.baseEmissive;
-        if (b) m.emissive.setRGB(b.r + 1.15 * f, b.g + 0.36 * f, b.b + 0.14 * f);
-        else m.emissive.setRGB(1.15 * f, 0.36 * f, 0.14 * f);
-      }
+      flashRig(base.mats, v);
     },
     setFace() {},
     setSkeletonVisible(visible) {
@@ -336,11 +415,7 @@ function makeRig(base) {
       rig.group.visible = visible;
     },
     dispose() {
-      rig.group.parent?.remove(rig.group);
-      for (const m of base.mats) {
-        // Geometry/texture belong to the shared template or per-build weapon; just drop materials.
-        m.dispose?.();
-      }
+      disposeRig(rig, base);
     },
   };
   return rig;

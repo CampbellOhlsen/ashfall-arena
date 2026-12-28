@@ -4,15 +4,19 @@ import * as THREE from 'three';
 import {
   GAME,
   WEAPONS,
-  PILLARS,
   ARENA,
   groundHeight,
   resolvePlayerCollisions,
   forwardOf,
   rightOf,
   clamp,
-  attackTiming,
-  attackStamina,
+  classAttackTiming,
+  classAttackStamina,
+  classHitStop,
+  classImpactPower,
+  classRunSpeed,
+  classMaxHealth,
+  classMaxStamina,
 } from '../shared/config.js';
 import { buildTextureLibrary } from '../gfx/textures.js';
 import { buildArena } from '../gfx/arenaBuilder.js';
@@ -25,14 +29,28 @@ import { PhysicsWorld } from '../physics/world.js';
 import { OcclusionCuller } from '../core/occlusion.js';
 import { detectQuality } from '../core/quality.js';
 import { PlayerView } from './playerView.js';
-import { cameraViewMethods } from './cameraView.js';
+import { cameraViewMethods, aimFallback } from './cameraView.js';
 
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+// Scratch objects reused every frame (single Game instance per page).
+const _fwd = { x: 0, z: 0 };
+const _right = { x: 0, z: 0 };
+
+function steerCurve(v) {
+  const a = Math.abs(v);
+  if (a <= 0.06) return 0;
+  const t = (a - 0.06) / 0.94;
+  return Math.sign(v) * t * t * (3 - 2 * t);
+}
 const LOOK_SENS = 0.0024;
 const PITCH_MIN = 0.04;
 const PITCH_MAX = 1.05;
 const STEER_YAW_RATE = 2.5;
 const STEER_PITCH_RATE = 1.15;
+// Movement speed multipliers while parrying, stunned or in hit-stun.
+const PARRY_MOVE_MULT = 0.5;
+const STUN_MOVE_MULT = 0.45;
+const HIT_MOVE_MULT = 1.6;
 
 export class Game {
   constructor(canvas, ui) {
@@ -76,6 +94,11 @@ export class Game {
       dodgeDirZ: 1,
       dodging: false,
       shake: 0,
+      kickPitch: 0,
+      kickRoll: 0,
+      knockX: 0,
+      knockZ: 0,
+      knockUntil: 0,
     };
     this.keys = new Set();
     this.pointerLocked = false;
@@ -95,7 +118,7 @@ export class Game {
     this.hudDirty = true;
     this.time = 0;
     this.lastFrame = 0;
-    this.frameTimes = [];
+    this.reducedMotion = false;
     this.qualityInfo = null;
     this.tier = 'high';
     this.minPixelRatio = 0.5;
@@ -115,12 +138,27 @@ export class Game {
     };
     this._tmpV = new THREE.Vector3();
     this._tmpV2 = new THREE.Vector3();
+    this._tmpV3 = new THREE.Vector3();
+    // Reused per-frame scratch objects, so the frame loop allocates no objects.
+    this._colOut = { x: 0, z: 0 };
+    this._dirOut = { dx: 0, dz: 0, hasInput: false, ix: 0, iz: 0 };
+    this._moveCtx = { x: 0, z: 0, rot: 0, vx: 0, vz: 0, aim: 0, dodging: false };
+    this._pushList = [];
+    this._camInfo = { focus: 0, cinematic: false };
+    // Frame-time ring buffer for the FPS readout and adaptive resolution.
+    this._ft = new Float32Array(60);
+    this._ftN = 0;
+    this._ftI = 0;
+    this._ftSum = 0;
+    // Occlusion state: true once at least one cull ran in the current session.
+    this._occlusionActive = false;
     this._hudState = null;
-    this._boundHandlers = [];
   }
 
   async init() {
     const canvas = this.canvas;
+    // Respect the system reduced-motion setting: the ragdoll still falls, with less throw and spin.
+    this.reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: false,
@@ -163,7 +201,7 @@ export class Game {
     this.arena = buildArena(scene, renderer, camera, this.lib, { tier: this.tier });
     this.post = createPostFX(renderer, scene, camera, { tier: this.tier });
     this.weaponMats = buildWeaponMaterials(this.lib, this.arena.csm, low);
-    this.charFactory = createCharacterFactory({ lib: this.lib, csm: this.arena.csm, weaponMats: this.weaponMats, lite: low });
+    this.charFactory = createCharacterFactory({ csm: this.arena.csm, weaponMats: this.weaponMats, lite: low });
     // Load the rigged fighter models before any player enters the scene. If a model
     // fails, the factory falls back to a simple stand-in fighter.
     await this.charFactory.preload();
@@ -199,72 +237,74 @@ export class Game {
     this.arena.resize();
   }
 
-  _on(target, type, fn, opts) {
-    target.addEventListener(type, fn, opts);
-    this._boundHandlers.push([target, type, fn, opts]);
-  }
-
   // -----------------------------------------------------------------------
   // Input
   // -----------------------------------------------------------------------
 
   _bindInput() {
-    const canvas = this.canvas;
+    this._bindKeyboard();
+    this._bindPointer();
+    this._bindPointerLock();
+  }
 
-    this._on(window, 'keydown', (e) => {
-      const active = document.activeElement;
-      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
-      if (e.code === 'F3') {
-        e.preventDefault();
-        this.showStats = !this.showStats;
-        return;
-      }
-      if (e.code === 'KeyC' && !e.repeat) {
-        if (this.sessionActive && (this.phase === 'playing' || this.manualCinematic)) {
-          this.manualCinematic = !this.manualCinematic;
-          this.ui.toast?.(this.manualCinematic ? 'Cinematic camera on' : 'Cinematic camera off');
-        }
-        return;
-      }
-      if (MOVE_KEYS.has(e.code) || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
-        if (e.code.startsWith('Arrow')) e.preventDefault();
-        this.keys.add(e.code);
-        return;
-      }
-      if (e.code === 'Space') {
-        if (this.controlsEnabled) e.preventDefault();
-        if (!e.repeat) this._triggerDodge();
-      }
-    });
-
-    this._on(window, 'keyup', (e) => {
+  _bindKeyboard() {
+    window.addEventListener('keydown', (e) => this._onKeyDown(e));
+    window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
     });
-
-    this._on(window, 'blur', () => {
+    window.addEventListener('blur', () => {
       this.keys.clear();
       this._stopLocalBlock(true);
       this.pointer.seen = false;
     });
-
-    this._on(document, 'mouseleave', () => {
+    document.addEventListener('mouseleave', () => {
       this.pointer.seen = false;
     });
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
 
-    this._on(canvas, 'contextmenu', (e) => e.preventDefault());
+  _onKeyDown(e) {
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+    if (e.code === 'F3') {
+      e.preventDefault();
+      this.showStats = !this.showStats;
+      return;
+    }
+    if (e.code === 'KeyC' && !e.repeat) {
+      this._toggleCinematic();
+      return;
+    }
+    if (MOVE_KEYS.has(e.code) || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      if (e.code.startsWith('Arrow')) e.preventDefault();
+      this.keys.add(e.code);
+      return;
+    }
+    if (e.code === 'Space') {
+      if (this.controlsEnabled) e.preventDefault();
+      if (!e.repeat) this._triggerDodge();
+    }
+  }
 
+  _toggleCinematic() {
+    if (!this.sessionActive || (this.phase !== 'playing' && !this.manualCinematic)) return;
+    this.manualCinematic = !this.manualCinematic;
+    this.ui.toast?.(this.manualCinematic ? 'Cinematic camera on' : 'Cinematic camera off');
+  }
+
+  _bindPointer() {
+    const canvas = this.canvas;
     // Every click still attacks. The same press captures the mouse when it is not
     // captured yet; if capture is blocked (embedded preview frames), cursor steering
     // takes over so mouse look never competes with attacking.
-    this._on(canvas, 'pointerdown', (e) => {
+    canvas.addEventListener('pointerdown', (e) => {
       if (!this.controlsEnabled) return;
       if (e.button !== 0 && e.button !== 2) return;
       if (!this.pointerLocked) this._requestPointerLock();
       if (e.button === 0) this._primaryAttack();
       else this._startBlock();
     });
-
-    this._on(window, 'pointermove', (e) => {
+    window.addEventListener('pointermove', (e) => {
       if (e.pointerType && e.pointerType !== 'mouse') return;
       this.pointer.x = e.clientX;
       this.pointer.y = e.clientY;
@@ -276,39 +316,23 @@ export class Game {
       if (dx === 0 && dy === 0) return;
       this._lookBy(dx, dy);
     });
-
-    this._on(window, 'pointerup', (e) => {
+    window.addEventListener('pointerup', (e) => {
       if (e.button === 2) this._stopLocalBlock(true);
     });
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.controlsEnabled) return;
+        e.preventDefault();
+        this.local.camDist = clamp(this.local.camDist + Math.sign(e.deltaY) * 0.45, 5.6, 10.5);
+      },
+      { passive: false },
+    );
+  }
 
-    this._on(canvas, 'wheel', (e) => {
-      if (!this.controlsEnabled) return;
-      e.preventDefault();
-      this.local.camDist = clamp(this.local.camDist + Math.sign(e.deltaY) * 0.45, 5.6, 10.5);
-    }, { passive: false });
-
-    this._on(document, 'pointerlockchange', () => {
-      const locked = document.pointerLockElement === canvas;
-      const wasLocked = this.pointerLocked;
-      this.pointerLocked = locked;
-      this.ui.setMouseLock?.(locked && !this.touch);
-      if (locked) {
-        this.lockEverWorked = true;
-        this.lockFailed = false;
-        this._ignoreUnlock = false;
-        this._resumeFromPause();
-      } else {
-        this._stopLocalBlock(true);
-        const ignored = this._ignoreUnlock;
-        this._ignoreUnlock = false;
-        // Esc released the mouse while a round is live: pause and show "Click to resume".
-        if (wasLocked && !ignored && !this.touch && this.controlsAllowed && this.phase === 'playing') {
-          this._enterPause();
-        }
-      }
-    });
-
-    this._on(document, 'pointerlockerror', () => {
+  _bindPointerLock() {
+    document.addEventListener('pointerlockchange', () => this._onPointerLockChange());
+    document.addEventListener('pointerlockerror', () => {
       if (!this.pointerLocked) {
         this.lockFailed = true;
         // Capture is not available (for example in an embedded preview frame):
@@ -316,6 +340,27 @@ export class Game {
         this._resumeFromPause();
       }
     });
+  }
+
+  _onPointerLockChange() {
+    const locked = document.pointerLockElement === this.canvas;
+    const wasLocked = this.pointerLocked;
+    this.pointerLocked = locked;
+    this.ui.setMouseLock?.(locked && !this.touch);
+    if (locked) {
+      this.lockEverWorked = true;
+      this.lockFailed = false;
+      this._ignoreUnlock = false;
+      this._resumeFromPause();
+      return;
+    }
+    this._stopLocalBlock(true);
+    const ignored = this._ignoreUnlock;
+    this._ignoreUnlock = false;
+    // Esc released the mouse while a round is live: pause and show "Click to resume".
+    if (wasLocked && !ignored && !this.touch && this.controlsAllowed && this.phase === 'playing') {
+      this._enterPause();
+    }
   }
 
   _enterPause() {
@@ -411,15 +456,9 @@ export class Game {
     const h = window.innerHeight || 1;
     const nx = clamp((this.pointer.x - w * 0.5) / (w * 0.5), -1, 1);
     const ny = clamp((this.pointer.y - h * 0.5) / (h * 0.5), -1, 1);
-    const curve = (v) => {
-      const a = Math.abs(v);
-      if (a <= 0.06) return 0;
-      const t = (a - 0.06) / 0.94;
-      return Math.sign(v) * t * t * (3 - 2 * t);
-    };
     const fade = idle < 140 ? 1 : Math.max(0, 1 - (idle - 140) / 240);
-    const sx = curve(nx);
-    const sy = curve(ny);
+    const sx = steerCurve(nx);
+    const sy = steerCurve(ny);
     if (sx !== 0) st.camYaw -= sx * STEER_YAW_RATE * fade * dt;
     if (sy !== 0) st.camPitch = clamp(st.camPitch + sy * STEER_PITCH_RATE * fade * dt, PITCH_MIN, PITCH_MAX);
   }
@@ -461,10 +500,6 @@ export class Game {
 
   _send(obj) {
     if (this.net) this.net.send(obj);
-  }
-
-  async playMenuMusic() {
-    // Reserved for future audio; no audio assets ship with this version.
   }
 
   serverNow() {
@@ -513,8 +548,8 @@ export class Game {
       id: p.id,
       name: p.name,
       slot: p.slot,
+      cls: p.cls,
       weapon: p.weapon,
-      armor: p.armor,
       isLocal,
       scene: this.scene,
       charFactory: this.charFactory,
@@ -541,6 +576,11 @@ export class Game {
     st.vx = 0;
     st.vz = 0;
     st.blocking = false;
+    st.knockX = 0;
+    st.knockZ = 0;
+    st.knockUntil = 0;
+    st.kickPitch = 0;
+    st.kickRoll = 0;
     st.hp = p.hp;
     st.stamina = p.st;
     st.alive = p.alive;
@@ -564,56 +604,10 @@ export class Game {
     const present = new Set();
     for (const p of snap.players) {
       present.add(p.id);
-      let view = this.views.get(p.id);
       const isLocal = p.id === this.local.id;
-
-      // Rebuild the visual when the loadout changes (lobby or while dead).
-      if (view && (view.weapon !== p.weapon || view.armor !== p.armor)) {
-        const wasDead = view.animator.dead;
-        this._disposeView(p.id);
-        view = null;
-        if (isLocal) {
-          this.forceRespawn = this.forceRespawn || wasDead;
-        }
-      }
-      if (!view) {
-        view = this._createView(p);
-        if (isLocal) this.forceRespawn = true;
-      }
-      if (!isLocal && (p.x !== view.tx || p.z !== view.tz) && !view.initialized) {
-        view.setPosition(p.x, p.z, p.rot);
-      }
-
-      if (isLocal) {
-        // Revive / round-start teleport is driven here so prediction starts from the server spawn.
-        if (p.alive && (this.forceRespawn || view.animator.dead)) {
-          this._teleportLocal(p, view, this.forceRespawn && prevPhase !== 'playing');
-          this.forceRespawn = false;
-        }
-        view.applySnapshot(p, now);
-        const st = this.local;
-        st.hp = p.hp;
-        st.stamina = p.st;
-        st.alive = p.alive;
-        st.respawnIn = p.respawnIn || 0;
-        if (p.stun && p.alive) {
-          view.setStunned(now + 160);
-          this._stopLocalBlock(false);
-        }
-        if (!p.alive) {
-          st.vx = 0;
-          st.vz = 0;
-          st.blocking = false;
-        }
-        if (prevPhase !== 'playing' && snap.phase !== 'playing') {
-          // Keep lobby models at their server positions.
-          st.x = p.x;
-          st.z = p.z;
-          st.rot = p.rot;
-        }
-      } else {
-        view.applySnapshot(p, now);
-      }
+      const view = this._ensureView(p, isLocal);
+      if (isLocal) this._applyLocalSnapshot(p, view, prevPhase, snap, now);
+      else view.applySnapshot(p, now);
       view.name = p.name;
       view.slot = p.slot;
     }
@@ -629,10 +623,59 @@ export class Game {
     this.hudDirty = true;
   }
 
+  /** Find the view for a snapshot player, rebuilding it when the class changes. */
+  _ensureView(p, isLocal) {
+    let view = this.views.get(p.id);
+    if (view && (view.cls !== p.cls || view.weapon !== p.weapon)) {
+      const wasDead = view.animator.dead;
+      this._disposeView(p.id);
+      view = null;
+      if (isLocal) this.forceRespawn = this.forceRespawn || wasDead;
+    }
+    if (!view) {
+      view = this._createView(p);
+      if (isLocal) this.forceRespawn = true;
+    }
+    if (!isLocal && !view.initialized && (p.x !== view.tx || p.z !== view.tz)) {
+      view.setPosition(p.x, p.z, p.rot);
+    }
+    return view;
+  }
+
+  _applyLocalSnapshot(p, view, prevPhase, snap, now) {
+    // Revive / round-start teleport is driven here so prediction starts from the server spawn.
+    if (p.alive && (this.forceRespawn || view.animator.dead)) {
+      this._teleportLocal(p, view, this.forceRespawn && prevPhase !== 'playing');
+      this.forceRespawn = false;
+    }
+    view.applySnapshot(p, now);
+    const st = this.local;
+    st.hp = p.hp;
+    st.stamina = p.st;
+    st.alive = p.alive;
+    st.respawnIn = p.respawnIn || 0;
+    if (p.stun && p.alive) {
+      view.setStunned(now + GAME.stunGraceMs);
+      this._stopLocalBlock(false);
+    }
+    if (!p.alive) {
+      st.vx = 0;
+      st.vz = 0;
+      st.blocking = false;
+    }
+    if (prevPhase !== 'playing' && snap.phase !== 'playing') {
+      // Keep lobby models at their server positions.
+      st.x = p.x;
+      st.z = p.z;
+      st.rot = p.rot;
+    }
+  }
+
   onRoundStart(msg) {
     this._syncServerClock({ t: msg.t0 });
     this.decals.clear();
     this.physics.resetProps();
+    for (const view of this.views.values()) view.endRagdoll();
     this.forceRespawn = true;
     this.localAttackInfo = null;
     this.manualCinematic = false;
@@ -641,6 +684,11 @@ export class Game {
     st.vz = 0;
     st.blocking = false;
     st.respawnIn = 0;
+    st.knockX = 0;
+    st.knockZ = 0;
+    st.knockUntil = 0;
+    st.kickPitch = 0;
+    st.kickRoll = 0;
     this.particles.dust(0, 1.0, 0, 6);
     this.ui.roundStart?.();
   }
@@ -652,10 +700,11 @@ export class Game {
     this.particles.dust(msg.x, gy + 0.25, msg.z, 14);
     if (msg.id === this.local.id) {
       // Next snapshot would also do this, but doing it on the event removes network delay.
-      const fake = { x: msg.x, z: msg.z, rot: msg.rot, hp: GAME.maxHealth, st: GAME.maxStamina, alive: true };
+      const fake = { x: msg.x, z: msg.z, rot: msg.rot, hp: classMaxHealth(view.cls), st: classMaxStamina(view.cls), alive: true };
       this._teleportLocal(fake, view, true);
       this.forceRespawn = false;
     } else {
+      view.revive();
       view.setPosition(msg.x, msg.z, msg.rot);
     }
   }
@@ -699,11 +748,13 @@ export class Game {
     const isDefenderLocal = msg.defender === this.local.id;
     const stun = Math.max(300, msg.stunUntil - msg.t0);
 
-    this.particles.sparks(msg.x, msg.y, msg.z, 28, msg.dirX * 1.5, msg.dirZ * 1.5);
+    this.particles.sparks(msg.x, msg.y, msg.z, 28, msg.dirX * 1.5, msg.dirZ * 1.5, 1.8);
+    this.particles.dust(msg.x, msg.y, msg.z, 5);
     this.decals.impact(msg.x, msg.z, 0.95);
 
     if (attacker) {
       attacker.flash = Math.max(attacker.flash, 0.55);
+      attacker.freezeImpact(now, 70);
       attacker.setStunned(now + stun);
       if (isAttackerLocal) {
         this._stopLocalBlock(false);
@@ -713,6 +764,7 @@ export class Game {
     }
     if (defender) {
       defender.flash = Math.max(defender.flash, 0.4);
+      defender.freezeImpact(now, 45);
       defender.onParried(now);
     }
     const camDist = attacker ? this.camera.position.distanceTo(this._tmpV.set(attacker.x, attacker.y + 1.3, attacker.z)) : 99;
@@ -722,8 +774,8 @@ export class Game {
 
   onHit(msg) {
     const now = this.serverNow();
-    const attacker = this.views.get(msg.attacker);
     const target = this.views.get(msg.target);
+    const attacker = this.views.get(msg.attacker);
     const isAttackerLocal = msg.attacker === this.local.id;
     const isTargetLocal = msg.target === this.local.id;
     if (isAttackerLocal && this.localAttackInfo) this.localAttackInfo.hit = true;
@@ -731,66 +783,125 @@ export class Game {
     // Parries already produced their own sparks/timing in onParry.
     if (msg.parried) return;
 
-    const hitX = msg.hx;
-    const hitY = msg.hy;
-    const hitZ = msg.hz;
+    // Impact size comes from the attacker class and swing type, so a heavy overhead
+    // lands harder and holds longer than a quick slash.
+    const atkCls = msg.cls || attacker?.cls;
+    const power = classImpactPower(atkCls, msg.heavy) / 4.4; // duelist light = 1
+    const stopMs = classHitStop(atkCls, msg.heavy, msg.blocked);
 
     if (msg.blocked && !msg.guardBroken) {
-      this.particles.sparks(hitX, hitY, hitZ, 12, msg.dirX * 0.8, msg.dirZ * 0.8);
-      if (target) target.flash = Math.max(target.flash, 0.38);
-      this.ui.hitFeedback?.(msg, isAttackerLocal, isTargetLocal);
+      this._onBlockedHit(msg, target, attacker, isAttackerLocal, isTargetLocal, power, stopMs, now);
       return;
     }
-
     if (msg.blocked && msg.guardBroken) {
-      this.particles.sparks(hitX, hitY, hitZ, 20, msg.dirX * 1.2, msg.dirZ * 1.2);
-      this.decals.impact(msg.tx, msg.tz, 0.9);
-      if (target) {
-        target.flash = Math.max(target.flash, 0.85);
-        target.setStunned(now + GAME.guardBreakStunMs);
-      }
-      if (isTargetLocal) {
-        this._stopLocalBlock(false);
-        this.ui.toast?.('Guard broken!');
-      }
-      this.ui.hitFeedback?.(msg, isAttackerLocal, isTargetLocal);
-      if (this.camera.position.distanceTo(this._tmpV.set(msg.tx, groundHeight(msg.tx, msg.tz) + 1.2, msg.tz)) < 9) {
-        this.local.shake = Math.max(this.local.shake, 0.32);
-      }
+      this._onGuardBrokenHit(msg, target, attacker, now, isAttackerLocal, isTargetLocal, power, stopMs);
       return;
     }
+    this._onCleanHit(msg, target, attacker, now, power, stopMs);
+    if (isAttackerLocal) this._attackerKick(power, 1);
+    if (isTargetLocal) this._onLocalHurt(msg, power);
+    else if (isAttackerLocal) this.ui.hitFeedback?.(msg, true, false);
+  }
 
-    // Clean hit.
-    const strength = clamp(2.2 + msg.damage * 0.055 + (msg.heavy ? 1.2 : 0), 2.2, 5.8);
+  /** Small camera thump for the fighter who lands the hit. */
+  _attackerKick(power, scale = 1) {
+    const st = this.local;
+    const amp = Math.min(0.026, 0.007 + 0.0048 * power) * scale;
+    st.kickPitch = Math.min(st.kickPitch || 0, -amp);
+    st.kickRoll = (Math.random() * 2 - 1) * amp * 0.65;
+  }
+
+  _onBlockedHit(msg, target, attacker, isAttackerLocal, isTargetLocal, power, stopMs, now) {
+    this.particles.sparks(msg.hx, msg.hy, msg.hz, Math.round(10 + 4 * power), msg.dirX * 0.8, msg.dirZ * 0.8, power);
+    if (power >= 1.3) this.particles.dust(msg.hx, msg.hy, msg.hz, Math.round(2 + power));
+    if (attacker) attacker.freezeImpact(now, stopMs);
     if (target) {
-      this.particles.blood(hitX, hitY, hitZ, msg.dirX, msg.dirZ, msg.killed ? 34 : 18, msg.heavy ? 1.25 : 1);
-      this.decals.blood(msg.tx + (Math.random() - 0.5) * 0.8, msg.tz + (Math.random() - 0.5) * 0.8, msg.killed ? 1.75 : 0.95 + Math.random() * 0.25);
-      if (msg.killed) {
-        this.decals.blood(msg.tx + (Math.random() - 0.5) * 1.3, msg.tz + (Math.random() - 0.5) * 1.3, 1.25 + Math.random() * 0.4);
-      }
-      // Weapon scratches on a nearby pillar add environmental wear.
-      const mark = this.decals.addNearPillar(hitX, hitZ, hitY, this.localAttackInfo && isAttackerLocal && this.localAttackInfo.heavy ? 'impact' : 'scratch', msg.heavy ? 1.05 : 0.8, 2.4);
-      void mark;
-      if (msg.killed) {
-        if (!target.deadHandled) target.die(msg.dirX, msg.dirZ, strength + 0.8, 2.2);
-      } else {
-        target.onHitReact(msg.dirX, msg.dirZ, strength, now, false);
-      }
+      target.freezeImpact(now, stopMs);
+      target.flash = Math.max(target.flash, Math.min(0.6, 0.3 + 0.08 * power));
     }
+    if (isAttackerLocal) this._attackerKick(power, 0.35);
+    this.ui.hitFeedback?.(msg, isAttackerLocal, isTargetLocal);
+  }
 
-    if (isTargetLocal) {
-      this.local.hp = msg.health;
-      this._stopLocalBlock(false);
-      if (msg.killed) {
-        this.local.alive = false;
-        this.local.vx = 0;
-        this.local.vz = 0;
-      }
-      this.local.shake = Math.max(this.local.shake, msg.killed ? 0.55 : 0.32);
-      this.ui.hitFeedback?.(msg, false, true);
-    } else if (isAttackerLocal) {
-      this.ui.hitFeedback?.(msg, true, false);
+  _onGuardBrokenHit(msg, target, attacker, now, isAttackerLocal, isTargetLocal, power, stopMs) {
+    this.particles.sparks(msg.hx, msg.hy, msg.hz, Math.round(18 + 5 * power), msg.dirX * 1.2, msg.dirZ * 1.2, power);
+    this.particles.dust(msg.hx, msg.hy, msg.hz, Math.round(4 + 2 * power));
+    this.decals.impact(msg.tx, msg.tz, 0.9);
+    if (attacker) attacker.freezeImpact(now, stopMs);
+    if (target) {
+      target.flash = Math.max(target.flash, 0.85);
+      target.freezeImpact(now, stopMs);
+      target.setStunned(now + GAME.guardBreakStunMs);
     }
+    if (isAttackerLocal) this._attackerKick(power, 1.1);
+    if (isTargetLocal) {
+      this._stopLocalBlock(false);
+      this.local.shake = Math.max(this.local.shake, Math.min(0.6, 0.3 + 0.09 * power));
+      this.ui.toast?.('Guard broken!');
+    }
+    this.ui.hitFeedback?.(msg, isAttackerLocal, isTargetLocal);
+    if (this.camera.position.distanceTo(this._tmpV.set(msg.tx, groundHeight(msg.tx, msg.tz) + 1.2, msg.tz)) < 9) {
+      this.local.shake = Math.max(this.local.shake, 0.32);
+    }
+  }
+
+  _onCleanHit(msg, target, attacker, now, power, stopMs) {
+    // Weapon stop on contact for both fighters, so the clash reads on both screens.
+    if (attacker) attacker.freezeImpact(now, stopMs);
+    if (target) target.freezeImpact(now, stopMs);
+    // Spark and dust burst at the contact point, scaled by weapon force.
+    this.particles.sparks(msg.hx, msg.hy, msg.hz, Math.round(7 + 3 * power), msg.dirX * 1.6, msg.dirZ * 1.6, power);
+    if (power >= 1.3) this.particles.dust(msg.hx, msg.hy, msg.hz, Math.round(2 + power));
+    this.particles.blood(msg.hx, msg.hy, msg.hz, msg.dirX, msg.dirZ, msg.killed ? 34 : Math.round(16 + 2 * power), msg.heavy ? 1.25 : 1);
+    if (!target) return;
+    this.decals.blood(msg.tx + (Math.random() - 0.5) * 0.8, msg.tz + (Math.random() - 0.5) * 0.8, msg.killed ? 1.75 : 0.95 + Math.random() * 0.25);
+    if (msg.killed) {
+      this.decals.blood(msg.tx + (Math.random() - 0.5) * 1.3, msg.tz + (Math.random() - 0.5) * 1.3, 1.25 + Math.random() * 0.4);
+    }
+    // Weapon scratches on a nearby pillar add environmental wear.
+    const attackerLocal = msg.attacker === this.local.id;
+    this.decals.addNearPillar(
+      msg.hx,
+      msg.hz,
+      msg.hy,
+      this.localAttackInfo && attackerLocal && this.localAttackInfo.heavy ? 'impact' : 'scratch',
+      msg.heavy ? 1.05 : 0.8,
+      2.4,
+    );
+    if (msg.killed) {
+      if (!target.deadHandled) target.die();
+    } else {
+      // Stagger length matches the server hit stun; heavier weapons use a heavier clip.
+      const remain = msg.stunUntil ? Math.max(0, msg.stunUntil - now) : GAME.hitReactMs;
+      const strong = !!msg.heavy || power >= 1.3;
+      target.onHitReact(now, now + Math.max(160, remain) + 60, strong);
+      target.flash = Math.max(target.flash, Math.min(0.95, 0.62 + 0.12 * power));
+    }
+  }
+
+  _onLocalHurt(msg, power = 1) {
+    const st = this.local;
+    st.hp = msg.health;
+    this._stopLocalBlock(false);
+    if (msg.killed) {
+      st.alive = false;
+      st.vx = 0;
+      st.vz = 0;
+      st.knockX = 0;
+      st.knockZ = 0;
+      st.knockUntil = 0;
+    } else {
+      // Short shove away from the attacker; it stays inside the server's stun speed cap.
+      const speed = Math.min(1.15, 0.3 + 0.27 * power);
+      const remain = msg.stunUntil ? Math.max(0, msg.stunUntil - this.serverNow()) : GAME.hitReactMs;
+      st.knockX = msg.dirX * speed;
+      st.knockZ = msg.dirZ * speed;
+      st.knockUntil = performance.now() + Math.max(140, Math.min(700, remain));
+      st.vx = st.knockX;
+      st.vz = st.knockZ;
+    }
+    st.shake = Math.max(st.shake, msg.killed ? 0.6 : Math.min(0.55, 0.18 + 0.1 * power));
+    this.ui.hitFeedback?.(msg, false, true);
   }
 
   onKill(msg) {
@@ -808,9 +919,69 @@ export class Game {
       }
       this.physics.dropWeapon(victim.weapon, victim.x, victim.z, dx * 1.4, dz * 1.4);
       this.particles.dust(victim.x, groundHeight(victim.x, victim.z) + 0.2, victim.z, 8);
+      // The room host simulates the ragdoll and sends its poses through the server;
+      // every other client follows those poses, so all screens show the same fall.
+      if (!victim.ragdoll) {
+        if (!victim.deadHandled) victim.die();
+        const authority = msg.authority || this.snapshot?.hostId || null;
+        const isHost = authority !== null && authority === this.local.id;
+        victim.startRagdoll(this.physics, {
+          mode: isHost ? 'sim' : 'remote',
+          cls: msg.cls || attacker?.cls,
+          weapon: msg.weapon,
+          heavy: msg.heavy,
+          power: msg.power,
+          dirX: msg.dirX,
+          dirZ: msg.dirZ,
+          reducedMotion: this.reducedMotion,
+        });
+        if (isHost && victim.ragdoll) this._sendRagdollPose(victim, true);
+      }
     }
     this.ui.killFeed?.(msg);
     this.hudDirty = true;
+  }
+
+  onRagdoll(msg) {
+    const view = this.views.get(msg.victimId);
+    if (!view || view.alive) return;
+    if (!view.ragdoll) {
+      if (!view.deadHandled) view.die();
+      const ok = view.startRagdoll(this.physics, { mode: 'remote', reducedMotion: this.reducedMotion });
+      if (!ok) return;
+    }
+    view.applyRagdollPose(msg.parts, msg.settled);
+  }
+
+  /** Send one ragdoll pose from the host to the other clients. */
+  _sendRagdollPose(view, force = false) {
+    const rg = view.ragdoll;
+    if (!rg || rg.mode !== 'sim' || !rg.authority || rg.sentSettled) return;
+    const rec = this.physics.ragdolls.get(view.id);
+    if (!rec) return;
+    const nowPerf = performance.now();
+    if (!force && nowPerf - (rg.lastSentAt || 0) < 40) return;
+    rg.lastSentAt = nowPerf;
+    const r = (v) => Math.round(v * 1000) / 1000;
+    const parts = rec.bodies.map(({ body }) => [
+      r(body.position.x),
+      r(body.position.y),
+      r(body.position.z),
+      r(body.quaternion.x),
+      r(body.quaternion.y),
+      r(body.quaternion.z),
+      r(body.quaternion.w),
+    ]);
+    this._send({ type: 'ragdoll', victimId: view.id, parts, settled: rec.settled });
+    if (rec.settled) rg.sentSettled = true;
+  }
+
+  _sendRagdollPoses() {
+    for (const view of this.views.values()) {
+      const rg = view.ragdoll;
+      if (!rg || rg.mode !== 'sim' || !rg.authority || rg.sentSettled) continue;
+      this._sendRagdollPose(view);
+    }
   }
 
   onNotice(msg) {
@@ -841,6 +1012,11 @@ export class Game {
     this.local.blocking = false;
     this.local.vx = 0;
     this.local.vz = 0;
+    this.local.knockX = 0;
+    this.local.knockZ = 0;
+    this.local.knockUntil = 0;
+    this.local.kickPitch = 0;
+    this.local.kickRoll = 0;
     this.forceRespawn = false;
     this.localAttackInfo = null;
     this.serverOffsetInit = false;
@@ -866,20 +1042,29 @@ export class Game {
     if (anim.state === 'stun' || anim.state === 'hit' || anim.state === 'parry') return;
 
     const heavy = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const cls = view.cls;
     const weapon = view.weapon;
-    const cost = attackStamina(weapon, heavy);
+    const cost = classAttackStamina(cls, heavy);
     if (st.stamina + 0.6 < cost) {
       this.ui.toast?.('Not enough stamina');
       return;
     }
-    const timing = attackTiming(weapon, heavy);
+    const timing = classAttackTiming(cls, heavy);
     st.stamina = Math.max(0, st.stamina - cost);
     st.seq += 1;
     const seq = st.seq;
     anim.startAttack({ weapon, heavy, t0: now, aim: st.aim, timing });
     view.activeAttackSeq = seq;
     this.localAttackInfo = { seq, hit: false, cancelled: false, resolved: false, weapon, heavy, t0: now };
-    this._send({ type: 'attack', seq, heavy, aim: +st.aim.toFixed(3) });
+    this._send({
+      type: 'attack',
+      seq,
+      heavy,
+      aim: +st.aim.toFixed(3),
+      x: +st.x.toFixed(3),
+      z: +st.z.toFixed(3),
+      rot: +st.rot.toFixed(3),
+    });
   }
 
   _startBlock() {
@@ -895,7 +1080,6 @@ export class Game {
     st.blocking = true;
     anim.setBlocking(true);
     view.activeAttackSeq = null;
-    view.animator.blocking = true;
     this._send({ type: 'block', active: true });
   }
 
@@ -919,8 +1103,8 @@ export class Game {
     // So the character's right is -rightOf(): A / ArrowLeft add, D / ArrowRight subtract.
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix += 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix -= 1;
-    const f = forwardOf(this.local.camYaw);
-    const r = rightOf(this.local.camYaw);
+    const f = forwardOf(this.local.camYaw, _fwd);
+    const r = rightOf(this.local.camYaw, _right);
     let dx = f.x * iz + r.x * ix;
     let dz = f.z * iz + r.z * ix;
     const l = Math.hypot(dx, dz);
@@ -928,7 +1112,13 @@ export class Game {
       dx /= l;
       dz /= l;
     }
-    return { dx, dz, hasInput: l > 1e-5, ix, iz };
+    const out = this._dirOut;
+    out.dx = dx;
+    out.dz = dz;
+    out.hasInput = l > 1e-5;
+    out.ix = ix;
+    out.iz = iz;
+    return out;
   }
 
   _triggerDodge() {
@@ -956,8 +1146,8 @@ export class Game {
     st.dodgeReadyAt = nowPerf + GAME.dodgeCooldownMs;
     st.dodgeDirX = dx;
     st.dodgeDirZ = dz;
-    st.vx = dx * 10.8;
-    st.vz = dz * 10.8;
+    st.vx = dx * GAME.dodgeMoveSpeed;
+    st.vz = dz * GAME.dodgeMoveSpeed;
     if (st.blocking) this._stopLocalBlock(false);
     if (this.localAttackInfo && !this.localAttackInfo.resolved) this.localAttackInfo.cancelled = true;
     anim.cancelAttack();
@@ -972,14 +1162,7 @@ export class Game {
     const nowPerf = performance.now();
 
     if (!canAct) {
-      st.vx *= Math.exp(-dt * 14);
-      st.vz *= Math.exp(-dt * 14);
-      st.dodging = false;
-      st.aim = clamp(0.6 - st.camPitch * 1.9, -1, 1);
-      if (this.phase === 'playing') {
-        st.x = clamp(st.x + st.vx * dt, -ARENA.radius, ARENA.radius);
-        st.z = clamp(st.z + st.vz * dt, -ARENA.radius, ARENA.radius);
-      }
+      this._updateInactiveMovement(dt, st);
       return;
     }
 
@@ -987,33 +1170,66 @@ export class Game {
     const dodging = nowPerf < st.dodgeActiveUntil;
     st.dodging = dodging;
     if (dodging) {
-      st.vx = st.dodgeDirX * 10.8;
-      st.vz = st.dodgeDirZ * 10.8;
+      st.vx = st.dodgeDirX * GAME.dodgeMoveSpeed;
+      st.vz = st.dodgeDirZ * GAME.dodgeMoveSpeed;
     } else {
-      const dir = this._inputWorldDir();
-      let maxSpeed = GAME.runSpeed;
-      if (st.blocking) maxSpeed *= GAME.blockMoveMult;
-      else if (animState === 'attack' && view.animator.attack) {
-        maxSpeed *= view.animator.attack.heavy ? GAME.heavyMoveMult : GAME.attackMoveMult;
-      } else if (animState === 'parry') {
-        maxSpeed *= 0.5;
-      }
-      if (animState === 'stun') maxSpeed = 0.45;
-      else if (animState === 'hit') maxSpeed = Math.min(maxSpeed, 1.6);
-      const targetVx = dir.hasInput ? dir.dx * maxSpeed : 0;
-      const targetVz = dir.hasInput ? dir.dz * maxSpeed : 0;
-      const k = 1 - Math.exp(-dt * (dir.hasInput ? 13 : 15));
-      st.vx += (targetVx - st.vx) * k;
-      st.vz += (targetVz - st.vz) * k;
-      if (Math.abs(st.vx) < 0.015 && Math.abs(st.vz) < 0.015) {
-        st.vx = 0;
-        st.vz = 0;
-      }
+      this._applyMoveVelocity(dt, st, view, animState);
     }
+    this._moveWithCollisions(dt, st);
+  }
 
-    let nx = st.x + st.vx * dt;
-    let nz = st.z + st.vz * dt;
-    const safe = resolvePlayerCollisions(nx, nz, ARENA.playerRadius);
+  _updateInactiveMovement(dt, st) {
+    st.vx *= Math.exp(-dt * 14);
+    st.vz *= Math.exp(-dt * 14);
+    st.dodging = false;
+    st.aim = aimFallback(st.camPitch);
+    if (this.phase === 'playing') {
+      st.x = clamp(st.x + st.vx * dt, -ARENA.radius, ARENA.radius);
+      st.z = clamp(st.z + st.vz * dt, -ARENA.radius, ARENA.radius);
+    }
+  }
+
+  _applyMoveVelocity(dt, st, view, animState) {
+    if (animState === 'hit' && performance.now() < st.knockUntil) {
+      // In hit-stun the shove decays; movement input waits until the stagger ends.
+      const k = Math.exp(-dt * 5);
+      st.knockX *= k;
+      st.knockZ *= k;
+      st.vx = st.knockX;
+      st.vz = st.knockZ;
+      return;
+    }
+    const dir = this._inputWorldDir();
+    const maxSpeed = this._moveSpeed(st, animState, view);
+    const targetVx = dir.hasInput ? dir.dx * maxSpeed : 0;
+    const targetVz = dir.hasInput ? dir.dz * maxSpeed : 0;
+    const k = 1 - Math.exp(-dt * (dir.hasInput ? 13 : 15));
+    st.vx += (targetVx - st.vx) * k;
+    st.vz += (targetVz - st.vz) * k;
+    if (Math.abs(st.vx) < 0.015 && Math.abs(st.vz) < 0.015) {
+      st.vx = 0;
+      st.vz = 0;
+    }
+  }
+
+  /** Top speed for the current action state (block, swing, parry, stun, hit). */
+  _moveSpeed(st, animState, view) {
+    let maxSpeed = classRunSpeed(view.cls);
+    if (st.blocking) maxSpeed *= GAME.blockMoveMult;
+    else if (animState === 'attack' && view.animator.attack) {
+      maxSpeed *= view.animator.attack.heavy ? GAME.heavyMoveMult : GAME.attackMoveMult;
+    } else if (animState === 'parry') {
+      maxSpeed *= PARRY_MOVE_MULT;
+    }
+    if (animState === 'stun') return STUN_MOVE_MULT;
+    if (animState === 'hit') return Math.min(maxSpeed, HIT_MOVE_MULT);
+    return maxSpeed;
+  }
+
+  _moveWithCollisions(dt, st) {
+    const nx = st.x + st.vx * dt;
+    const nz = st.z + st.vz * dt;
+    const safe = resolvePlayerCollisions(nx, nz, ARENA.playerRadius, this._colOut);
     // Rebound softly from pillars and the arena edge so we do not keep pushing into them.
     const hitX = Math.abs(safe.x - nx) > 1e-5;
     const hitZ = Math.abs(safe.z - nz) > 1e-5;
@@ -1044,6 +1260,19 @@ export class Game {
   // -----------------------------------------------------------------------
 
   _occlusionCull() {
+    // Only needed while a fight (or the end-screen cinematic) can show fighters and props.
+    // On the menu and in the lobby nothing is hidden; reset once and skip the work.
+    const needed = this.sessionActive && (this.phase === 'playing' || this.phase === 'ended');
+    if (!needed) {
+      if (this._occlusionActive) {
+        this._occlusionActive = false;
+        for (const view of this.views.values()) view.setOccluded(false);
+        for (const prop of this.physics.props) this.physics.setPropHidden(prop, false);
+        this.stats.occluded = 0;
+      }
+      return;
+    }
+    this._occlusionActive = true;
     const camPos = this.camera.position;
     const localId = this.local.id;
     let count = 0;
@@ -1056,11 +1285,11 @@ export class Game {
       view.setOccluded(hidden);
       if (hidden) count++;
     }
-    // Also skip small prop LODs that are completely hidden behind a pillar.
+    // Also skip small prop instances that are completely hidden behind a pillar.
     for (const prop of this.physics.props) {
       const b = prop.body;
       const hidden = this.occlusion.isPropOccluded(camPos, b.position.x, b.position.y, b.position.z, 0.38);
-      prop.lod.visible = !hidden;
+      this.physics.setPropHidden(prop, hidden);
       if (hidden) count++;
     }
     this.stats.occluded = count;
@@ -1080,57 +1309,7 @@ export class Game {
 
     // Advance the active session.
     if (this.sessionActive && st.id) {
-      const localView = this.views.get(st.id);
-      this._updateMouseSteer(dt, nowPerf);
-      if (localView) {
-        this._updateLocalMovement(dt, now, localView);
-        const prevState = localView.animator.state;
-        const ctx = {
-          x: st.x,
-          z: st.z,
-          rot: st.rot,
-          vx: st.vx,
-          vz: st.vz,
-          aim: st.aim,
-          dodging: st.dodging,
-        };
-        const rm = localView.update(dt, now, ctx);
-        // Root motion on heavy attacks is part of the swing and is predicted locally.
-        if (rm > 0 && this.phase === 'playing' && st.alive) {
-          const nx = st.x + Math.sin(st.rot) * rm;
-          const nz = st.z + Math.cos(st.rot) * rm;
-          const safe = resolvePlayerCollisions(nx, nz, ARENA.playerRadius);
-          st.x = safe.x;
-          st.z = safe.z;
-          localView.x = localView.tx = st.x;
-          localView.z = localView.tz = st.z;
-          localView.rig.group.position.x = st.x;
-          localView.rig.group.position.z = st.z;
-        }
-        // When a local swing ends without contact, leave a scratch if a pillar was in reach.
-        if (prevState === 'attack' && localView.animator.state !== 'attack') {
-          const info = this.localAttackInfo;
-          if (info && !info.hit && !info.cancelled) {
-            const w = WEAPONS[info.weapon] || WEAPONS.sword;
-            const reach = Math.max(1.4, w.range - 0.35);
-            const px = st.x + Math.sin(st.rot) * reach;
-            const pz = st.z + Math.cos(st.rot) * reach;
-            const mark = this.decals.addNearPillar(px, pz, 1.35 + st.aim * 0.35, 'scratch', info.heavy ? 1.05 : 0.85, 1.5);
-            void mark;
-          }
-          this.localAttackInfo = null;
-        }
-        this._sendState();
-      }
-
-      // Remote players advance with snapshot interpolation.
-      const pushList = [];
-      for (const [id, view] of this.views) {
-        if (id !== st.id) view.update(dt, now, null);
-        const alive = this.phase === 'playing' ? view.animator.dead === false : false;
-        pushList.push({ id, x: view.x, z: view.z, active: alive });
-      }
-      this.physics.step(dt, pushList);
+      this._stepSession(dt, now, nowPerf, st);
     } else {
       // No session: nothing to simulate but the idle physics props.
       this.physics.step(dt, []);
@@ -1163,6 +1342,73 @@ export class Game {
 
     this._updateHud(nowPerf);
     this._updateStats(dtRaw, nowPerf);
+  }
+
+  _stepSession(dt, now, nowPerf, st) {
+    const localView = this.views.get(st.id);
+    this._updateMouseSteer(dt, nowPerf);
+    if (localView) this._stepLocalView(dt, now, st, localView);
+    this._stepRemoteViews(dt, now, st);
+    this._sendRagdollPoses();
+  }
+
+  _stepLocalView(dt, now, st, localView) {
+    this._updateLocalMovement(dt, now, localView);
+    const prevState = localView.animator.state;
+    const ctx = this._moveCtx;
+    ctx.x = st.x;
+    ctx.z = st.z;
+    ctx.rot = st.rot;
+    ctx.vx = st.vx;
+    ctx.vz = st.vz;
+    ctx.aim = st.aim;
+    ctx.dodging = st.dodging;
+    const rm = localView.update(dt, now, ctx);
+    // Root motion on heavy attacks is part of the swing and is predicted locally.
+    if (rm > 0 && this.phase === 'playing' && st.alive) this._applyRootMotion(st, localView, rm);
+    // When a local swing ends without contact, leave a scratch if a pillar was in reach.
+    if (prevState === 'attack' && localView.animator.state !== 'attack') this._finishLocalSwing(st);
+    this._sendState();
+  }
+
+  _applyRootMotion(st, localView, rm) {
+    const nx = st.x + Math.sin(st.rot) * rm;
+    const nz = st.z + Math.cos(st.rot) * rm;
+    const safe = resolvePlayerCollisions(nx, nz, ARENA.playerRadius, this._colOut);
+    st.x = safe.x;
+    st.z = safe.z;
+    localView.x = localView.tx = st.x;
+    localView.z = localView.tz = st.z;
+    localView.rig.group.position.x = st.x;
+    localView.rig.group.position.z = st.z;
+  }
+
+  _finishLocalSwing(st) {
+    const info = this.localAttackInfo;
+    if (info && !info.hit && !info.cancelled) {
+      const w = WEAPONS[info.weapon] || WEAPONS.sword;
+      const reach = Math.max(1.4, w.range - 0.35);
+      const px = st.x + Math.sin(st.rot) * reach;
+      const pz = st.z + Math.cos(st.rot) * reach;
+      this.decals.addNearPillar(px, pz, 1.35 + st.aim * 0.35, 'scratch', info.heavy ? 1.05 : 0.85, 1.5);
+    }
+    this.localAttackInfo = null;
+  }
+
+  _stepRemoteViews(dt, now, st) {
+    // Remote players advance with snapshot interpolation.
+    const pushList = this._pushList;
+    pushList.length = 0;
+    for (const [id, view] of this.views) {
+      if (id !== st.id) view.update(dt, now, null);
+      const alive = this.phase === 'playing' ? view.animator.dead === false : false;
+      const rec = view._physRec;
+      rec.x = view.x;
+      rec.z = view.z;
+      rec.active = alive;
+      pushList.push(rec);
+    }
+    this.physics.step(dt, pushList);
   }
 }
 

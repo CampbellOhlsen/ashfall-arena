@@ -39,7 +39,7 @@ export class ParticleFX {
           vColor = aColor;
           vAlpha = aAlpha;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = aSize * uPixelRatio * (300.0 / max(1.0, -mv.z));
+          gl_PointSize = min(aSize * uPixelRatio * (300.0 / max(1.0, -mv.z)), 28.0 * uPixelRatio);
           gl_Position = projectionMatrix * mv;
         }
       `,
@@ -92,10 +92,11 @@ export class ParticleFX {
     p.gravity = gravity; p.drag = drag; p.groundBounce = groundBounce; p.glow = glow;
   }
 
-  sparks(x, y, z, count = 14, baseVx = 0, baseVz = 0) {
+  sparks(x, y, z, count = 14, baseVx = 0, baseVz = 0, force = 1) {
+    const boost = 0.7 + Math.min(3, Math.max(1, force)) * 0.32;
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
-      const s = 2.2 + Math.random() * 4.5;
+      const s = (2.2 + Math.random() * 4.5) * boost;
       this._spawn(
         x + (Math.random() - 0.5) * 0.12,
         y + (Math.random() - 0.5) * 0.12,
@@ -103,8 +104,8 @@ export class ParticleFX {
         Math.cos(a) * s * 0.7 + baseVx * 0.8,
         1.2 + Math.random() * 3.8,
         Math.sin(a) * s * 0.7 + baseVz * 0.8,
-        0.28 + Math.random() * 0.32,
-        2.4 + Math.random() * 3.6,
+        0.26 + Math.random() * 0.34,
+        (2.0 + Math.random() * 3.0) * (0.85 + 0.15 * boost),
         4.8, 2.2, 0.7,
         13, 0.985, true, 1,
       );
@@ -194,6 +195,8 @@ export class ParticleFX {
       this.sizes[i] = p.size * (0.55 + 0.45 * f);
       this.alphas[i] = Math.min(1, f * 1.6);
     }
+    // Nothing alive now or last frame: nothing to upload.
+    if (n === 0 && this._lastCount === 0) return;
     // Clear alpha on slots that were active last frame but are now free.
     for (let i = n; i < Math.min(MAX, this._lastCount); i++) this.alphas[i] = 0;
     this._lastCount = n;

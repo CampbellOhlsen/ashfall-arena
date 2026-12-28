@@ -2,18 +2,18 @@
 // It builds the glowing rune material used by the dais and the pillar sigils.
 import * as THREE from 'three';
 
-export const varNode = (name) => ({ kind: 'var', name });
-export const uniformNode = (name, value) => ({ kind: 'uniform', name, value });
+const varNode = (name) => ({ kind: 'var', name });
+const uniformNode = (name, value) => ({ kind: 'uniform', name, value });
 const opNode = (op, a, b) => ({ kind: 'op', op, a, b });
-export const fnNode = (name, ...args) => ({ kind: 'fn', name, args });
-export const swizzleNode = (a, swizzle) => ({ kind: 'swizzle', a, swizzle });
+const fnNode = (name, ...args) => ({ kind: 'fn', name, args });
+const swizzleNode = (a, swizzle) => ({ kind: 'swizzle', a, swizzle });
 
 /** Binary helpers */
-export const add = (a, b) => opNode('+', a, b);
-export const mul = (a, b) => opNode('*', a, b);
-export const mix = (a, b, t) => fnNode('mix', a, b, t);
-export const sinNode = (a) => fnNode('sin', a);
-export const clampNode = (a, lo, hi) => fnNode('clamp', a, lo, hi);
+const add = (a, b) => opNode('+', a, b);
+const mul = (a, b) => opNode('*', a, b);
+const mix = (a, b, t) => fnNode('mix', a, b, t);
+const sinNode = (a) => fnNode('sin', a);
+const clampNode = (a, lo, hi) => fnNode('clamp', a, lo, hi);
 
 function lit(node) {
   if (node === null || node === undefined) return '0.0';
@@ -83,7 +83,7 @@ function makeUniformMap(uniforms) {
 }
 
 /** Compile a graph node into a GLSL expression plus uniforms. */
-export function compileExpression(root) {
+function compileExpression(root) {
   const { expr, uniforms } = compileExpr(root);
   return { expr, uniforms: makeUniformMap(uniforms), declarations: uniformDeclarations(uniforms) };
 }
