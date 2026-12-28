@@ -1,7 +1,12 @@
 // Side-effect import: starts the sound system when the client module loads.
 import './audio/install.js';
 
-// Tiny WebSocket client. Messages are JSON objects with a `type` field.
+// How long connect() waits for the server before giving up, and how much unsent data
+// may pile up on a slow link before real-time messages start to drop.
+const CONNECT_TIMEOUT_MS = 8000;
+const MAX_BUFFERED_BYTES = 512 * 1024;
+
+/** Tiny WebSocket client. Messages are JSON objects with a `type` field. */
 export class NetClient {
   constructor(url) {
     this.url = url;
@@ -30,33 +35,41 @@ export class NetClient {
   connect() {
     return new Promise((resolve, reject) => {
       let settled = false;
+      // A server or proxy that never answers must not leave the UI on "Connecting...".
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          if (this.ws) this.ws.close();
+        } catch {
+          /* ignore */
+        }
+        reject(new Error('The game server did not answer. Try again.'));
+      }, CONNECT_TIMEOUT_MS);
+      const settle = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(value);
+      };
       try {
         this.ws = new WebSocket(this.url);
       } catch (err) {
-        reject(err);
+        settle(reject, err);
         return;
       }
       this.ws.onopen = () => {
         this.isOpen = true;
         this._emit('open');
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
+        settle(resolve);
       };
       this.ws.onerror = () => {
-        if (!settled) {
-          settled = true;
-          reject(new Error('Could not connect to the game server.'));
-        }
+        settle(reject, new Error('Could not connect to the game server.'));
       };
       this.ws.onclose = (ev) => {
         this.isOpen = false;
         this._emit('close', { code: ev.code, reason: ev.reason, byUs: this.closedByUs });
-        if (!settled) {
-          settled = true;
-          reject(new Error('Could not connect to the game server.'));
-        }
+        settle(reject, new Error('Could not connect to the game server.'));
       };
       this.ws.onmessage = (ev) => {
         let msg;
@@ -72,12 +85,14 @@ export class NetClient {
     });
   }
 
+  /** Send one message. Drops it when the socket is closed or badly backed up. */
   send(obj) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(obj));
-      return true;
-    }
-    return false;
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    // A stalled connection would otherwise queue messages until the tab runs out of memory.
+    if (ws.bufferedAmount > MAX_BUFFERED_BYTES) return false;
+    ws.send(JSON.stringify(obj));
+    return true;
   }
 
   close() {

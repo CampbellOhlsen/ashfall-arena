@@ -98,15 +98,24 @@ function onlineCount() {
   return presenceWss.clients.size + sockets.size;
 }
 const MAX_MSG_PER_SEC = 140;
-// State-message speed caps. A small margin over the real top speed and a little
-// distance slack let a laggy client's prediction through without opening a speed cheat.
+// State-message speed caps (metres per second). A small margin over the real top speed
+// lets a laggy client's prediction through without opening a speed cheat.
 const STATE_CAP = {
   dodge: 12.5,
   stunned: 0.8,
   attackMargin: 3.4,
   runMargin: 0.45,
-  distanceSlack: 0.18,
+  // Movement allowance bucket in metres. It refills at the current speed cap for the
+  // time that really passed and is spent by the distance the client moves, so a burst
+  // of messages cannot turn the per-message headroom into teleport-sized steps.
+  bucket: 0.3,
 };
+// Connection limits. Behind a reverse proxy every client shares the proxy's address,
+// so the per-address cap is generous; it still stops one host from opening thousands.
+const MAX_SOCKETS_PER_IP = Number(process.env.MAX_SOCKETS_PER_IP) || 64;
+// Ping/pong sweep interval. Sockets that miss a pong are dropped as dead.
+const HEARTBEAT_MS = Number(process.env.HEARTBEAT_MS) || 30000;
+const TAU = Math.PI * 2;
 
 function nowMs() {
   return Date.now();
@@ -126,7 +135,8 @@ function broadcast(room, obj, exceptPlayerId = null) {
 
 function sanitizeName(raw) {
   let name = typeof raw === 'string' ? raw : '';
-  name = name.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 16);
+  // Drop control characters, invisible spacing/format characters and angle brackets.
+  name = name.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202f\u2060\ufeff<>]/g, '').trim().slice(0, 16);
   return name || 'Wanderer';
 }
 
@@ -181,6 +191,7 @@ function makePlayer(room, ws, { name, cls }) {
     stunnedUntil: 0,
     lastStaminaUse: 0,
     lastStateAt: 0,
+    moveBudget: STATE_CAP.bucket,
     attack: null,
     score: 0,
     kills: 0,
@@ -238,6 +249,7 @@ function respawnPlayer(room, p, now, useSpawn = true) {
   p.lastStaminaUse = now;
   p.respawnAt = 0;
   p.lastStateAt = now;
+  p.moveBudget = STATE_CAP.bucket;
   clearActions(p);
 }
 
@@ -563,6 +575,7 @@ function sweepAttack(room, attacker, atk, from, to, fromHilt, toHilt, now) {
     const hz = segA.z + (segB.z - segA.z) * hit.t;
     applyHit(room, attacker, atk, target, hit, { x: hx, y: hy, z: hz }, now);
     if (attacker.attack !== atk) return; // parried: attacker's swing was interrupted
+    if (room.phase !== 'playing') return; // the killing blow ended the round
   }
 }
 
@@ -643,17 +656,22 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 });
 // Presence sockets: the main menu holds one of these while the page is open, so the
 // server can count players who are on the menu and not in a room yet.
 const presenceWss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
-presenceWss.on('connection', (ws) => {
+/** Mark a socket alive; the heartbeat sweep terminates sockets that miss a pong. */
+function trackLiveness(ws) {
   ws.isAlive = true;
   ws.on('pong', () => {
     ws.isAlive = true;
   });
+}
+
+presenceWss.on('connection', (ws) => {
+  trackLiveness(ws);
   ws.on('error', () => {});
   ws.on('message', () => {});
 });
 
 // Drop sockets whose connection died without a close (silent network loss) so the
-// count does not keep ghosts.
+// online count and the rooms do not keep ghosts.
 setInterval(() => {
   for (const ws of [...presenceWss.clients, ...sockets]) {
     if (ws.isAlive === false) {
@@ -667,7 +685,42 @@ setInterval(() => {
       /* ignore */
     }
   }
-}, 30000);
+}, HEARTBEAT_MS).unref();
+
+/** Open sockets per client address, so one host cannot open unlimited connections. */
+const ipSockets = new Map();
+function trackAddress(ws, ip) {
+  ipSockets.set(ip, (ipSockets.get(ip) || 0) + 1);
+  ws.on('close', () => {
+    const left = (ipSockets.get(ip) || 1) - 1;
+    if (left > 0) ipSockets.set(ip, left);
+    else ipSockets.delete(ip);
+  });
+}
+
+function clientAddress(req) {
+  return String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+}
+
+/** Browsers send Origin on WebSocket upgrades; refuse pages from other sites. */
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // tools and tests do not send Origin
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+function rejectUpgrade(socket, status) {
+  try {
+    socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  } catch {
+    /* the socket may already be gone */
+  }
+  socket.destroy();
+}
 
 server.on('upgrade', (req, socket, head) => {
   let pathname = '';
@@ -676,20 +729,21 @@ server.on('upgrade', (req, socket, head) => {
   } catch {
     return;
   }
-  if (pathname === '/presence') {
-    presenceWss.handleUpgrade(req, socket, head, (ws) => presenceWss.emit('connection', ws));
-    return;
-  }
-  if (pathname !== '/ws') return; // leave other upgrade requests alone (Vite HMR etc.)
-  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  const isGame = pathname === '/ws';
+  if (!isGame && pathname !== '/presence') return; // leave other upgrade requests alone
+  if (!originAllowed(req)) return rejectUpgrade(socket, '403 Forbidden');
+  const ip = clientAddress(req);
+  if ((ipSockets.get(ip) || 0) >= MAX_SOCKETS_PER_IP) return rejectUpgrade(socket, '429 Too Many Requests');
+  const target = isGame ? wss : presenceWss;
+  target.handleUpgrade(req, socket, head, (ws) => {
+    trackAddress(ws, ip);
+    target.emit('connection', ws, req);
+  });
 });
 
 wss.on('connection', (ws) => {
   sockets.add(ws);
-  ws.isAlive = true;
-  ws.on('pong', () => {
-    ws.isAlive = true;
-  });
+  trackLiveness(ws);
   ws.meta = { room: null, playerId: null };
   ws.msgWindow = { start: nowMs(), count: 0 };
 
@@ -855,9 +909,9 @@ function handleState(ws, room, p, msg, now) {
   updatePlayerState(room, p, msg, now);
 }
 
-/** Apply a client position/facing update, clamped to the speed cap for the current action. */
+/** Apply a client position/facing update, capped by the movement allowance bucket. */
 function updatePlayerState(room, p, msg, now) {
-  const dt = clamp((now - (p.lastStateAt || now)) / 1000, 0.01, 0.3);
+  const elapsed = clamp((now - (p.lastStateAt || now)) / 1000, 0, 0.3);
   p.lastStateAt = now;
   let nx = Number(msg.x);
   let nz = Number(msg.z);
@@ -867,30 +921,39 @@ function updatePlayerState(room, p, msg, now) {
   const dx = nx - p.x;
   const dz = nz - p.z;
   const dist = Math.hypot(dx, dz);
-  const maxDist = stateSpeedCap(room, p, msg, now) * dt + STATE_CAP.distanceSlack;
-  if (dist > maxDist) {
-    nx = p.x + (dx / dist) * maxDist;
-    nz = p.z + (dz / dist) * maxDist;
+  // Refill the allowance for the time that really passed since the last update, then
+  // spend the distance walked. A teleport request or a flood of messages is clamped.
+  const allowance = Math.min(STATE_CAP.bucket, p.moveBudget + stateSpeedCap(room, p, now) * elapsed);
+  if (dist > allowance) {
+    if (dist > 0) {
+      nx = p.x + (dx / dist) * allowance;
+      nz = p.z + (dz / dist) * allowance;
+    }
+    p.moveBudget = 0;
+  } else {
+    p.moveBudget = allowance - dist;
   }
   // Do not let a laggy client teleport inside a pillar.
   const safe = resolvePlayerCollisions(nx, nz, ARENA.playerRadius);
-  p.vx = (safe.x - p.x) / dt;
-  p.vz = (safe.z - p.z) / dt;
+  const step = Math.max(elapsed, 0.001);
+  p.vx = (safe.x - p.x) / step;
+  p.vz = (safe.z - p.z) / step;
   p.x = safe.x;
   p.z = safe.z;
   if (Number.isFinite(msg.rot)) {
-    p.rot = (msg.rot + Math.PI * 2) % (Math.PI * 2);
+    p.rot = ((msg.rot % TAU) + TAU) % TAU;
   }
   if (Number.isFinite(msg.aim)) p.aim = clamp(msg.aim, -1, 1);
 }
 
-/** Largest distance per second a client may move in one state message. */
-function stateSpeedCap(room, p, msg, now) {
+/** Largest speed (metres per second) the server allows in a state message right now. */
+function stateSpeedCap(room, p, now) {
   const run = classRunSpeed(p.cls);
   let cap = run;
   if (p.attack) cap = run * (p.attack.heavy ? GAME.heavyMoveMult : GAME.attackMoveMult) + STATE_CAP.attackMargin;
   if (p.blocking) cap = Math.max(cap, run * GAME.blockMoveMult);
-  if (msg.dodging || now < p.dodgeUntil) cap = STATE_CAP.dodge;
+  // Dodge speed comes from the server's own dodge window, never from a client flag.
+  if (now < p.dodgeUntil) cap = STATE_CAP.dodge;
   if (now < p.stunnedUntil) cap = STATE_CAP.stunned;
   if (room.phase !== 'playing') cap = STATE_CAP.stunned;
   return cap + STATE_CAP.runMargin;

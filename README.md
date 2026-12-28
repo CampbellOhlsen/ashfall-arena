@@ -6,14 +6,33 @@ A 3D melee PvP browser game for up to six players. Pick a class, share a room li
 
 ```bash
 npm install
-npm run dev
+npm run build     # fetches the fighter models and audio, then builds the client into dist/
+npm run dev       # http://localhost:3000 (dev server with Vite middleware)
 ```
 
-Open `http://localhost:3000`.
+Or build and serve the production bundle:
 
-- `npm run build` builds the client into `dist/` (also fetches models and audio).
-- `npm start` serves the production build on port 3000.
-- `npm test` runs the class stat and selection tests plus the pause-quit, roll and room-leave tests.
+```bash
+npm start         # serves dist/ on port 3000 (NODE_ENV=production)
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Dev server on port 3000. Download the assets once with `npm run build` first. |
+| `npm run build` | `prebuild` downloads models and audio; Vite builds `dist/`. |
+| `npm start` | Production server (`NODE_ENV=production node server.js`). |
+| `npm test` | Runs all tests (`node --test scripts/*.test.mjs`). |
+
+To run the dev server without the full build: `node scripts/fetch-models.mjs && node scripts/fetch-audio.mjs && npm run dev`.
+
+### Environment variables
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `PORT` | `3000` | HTTP and WebSocket port |
+| `NODE_ENV` | dev | `production` serves `dist/`; otherwise Vite middleware serves the sources |
+| `HEARTBEAT_MS` | `30000` | Ping/pong sweep interval for dead sockets (tests set it low) |
+| `MAX_SOCKETS_PER_IP` | `64` | Socket cap per client address across `/ws` and `/presence` |
 
 ## Play online
 
@@ -47,12 +66,45 @@ Pick one of four classes before the match: Duelist (sword, fast), Raider (axe, h
 - Mouse — look and aim (aim high for the head, low for the legs)
 - `LMB` — light attack; `Shift` + `LMB` — heavy attack
 - `RMB` — block; tap just before a hit lands to parry
-- `Space` — roll (same balance as the old dash: 280 ms, 10.8 m/s, 3.0 m, 420 ms cooldown, 20 stamina)
+- `Space` — roll (280 ms, 10.8 m/s, 3.0 m, 420 ms cooldown, 20 stamina)
 - `C` — cinematic camera
 - `F3` — performance stats
 - `H` — help
+- `Esc` — release the mouse; the pause menu has **Quit to main menu**
 
 Rooms hold up to six players. Create a room, copy the invite link, and send it to friends. The host starts the round.
+
+### Main menu player count
+
+The main menu card shows how many people have the game open right now, for example
+"3 playing now". The server counts real connections: menu tabs (a light `/presence`
+socket each) plus players in lobbies and matches. The menu polls `GET /api/online`
+every 3 seconds and refreshes on load and on join. With nobody connected it says
+"No one is playing right now"; if the server cannot be reached it says "Can't count
+players right now" and the game keeps working.
+
+## Tests
+
+```bash
+npm test                                        # all tests
+node --test scripts/server.test.mjs             # server + protocol only
+node --test --experimental-test-coverage scripts/*.test.mjs   # with line coverage
+```
+
+| File | Covers |
+| --- | --- |
+| `scripts/classes.test.mjs` | class table, selection rules, balance spread, shared rule math |
+| `scripts/flow.test.mjs` | controls and help text, roll values, knight models and credits, pause/quit flow, room leave, online count, menu wiring |
+| `scripts/server.test.mjs` | real server with real WebSocket clients: hits, kill, respawn, block, parry, guard break, roll i-frames/cooldown, speed limits, protocol edge cases, room full, rate limit, ragdoll relay, Origin check, per-address cap, heartbeat, presence and room leak cycles |
+| `scripts/perf.test.mjs` | loose budgets for the shared hot paths: hit sweep, movement helpers, occlusion cull |
+
+## Documentation
+
+- [docs/API.md](docs/API.md) — HTTP endpoints, WebSocket channels (`/ws`, `/presence`), message reference, movement rules, environment variables.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map, server loop, client network flow, performance notes.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — setup, rules, tests and pull request checks.
+- [CHANGELOG.md](CHANGELOG.md) — versions and changes.
+- [CREDITS.md](CREDITS.md) — models, sounds and music and their licences.
 
 ## Credits
 

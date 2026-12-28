@@ -1,5 +1,8 @@
 # Ashfall Arena (3D Melee Arena) — code review
 
+> Historical note: this is the stage 1 review, kept for reference. Many items below were
+> fixed since (see `CHANGELOG.md` 1.1.0, `docs/ARCHITECTURE.md` and `docs/API.md`).
+
 Stage 1 audit. No game code was changed. All findings come from reading the code in this repo.
 
 ## 1. Structure and main modules

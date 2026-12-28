@@ -102,26 +102,47 @@ const _down = new THREE.Vector3(0, -1, 0);
 // Fallback rest direction of the weapon tip (the rig supplies the real one as restDir.blade).
 const _bladeRest = new THREE.Vector3(0, 0.939, 0.343);
 
-/** Blend two pose dicts: t = 0 gives a, t = 1 gives b. Missing keys are zero. */
-function mixPose(a, b, t) {
-  const out = {};
-  for (const key of POSE_KEYS) {
-    const pa = a[key] || ZERO;
-    const pb = b[key] || ZERO;
-    out[key] = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t];
-  }
-  return out;
-}
-const ZERO = [0, 0, 0];
 const REST = {};
 
+// Scratch pose buffers. Pose blending runs on every frame of a swing, so the result
+// goes into one shared buffer per kind instead of a new object and arrays each frame.
+// _applyPose reads the result straight away, before the next call can overwrite it.
+const _mixOut = {};
+const _scaleOut = {};
+for (const key of POSE_KEYS) {
+  _mixOut[key] = [0, 0, 0];
+  _scaleOut[key] = [0, 0, 0];
+}
+
+/** Blend two pose dicts: t = 0 gives a, t = 1 gives b. Missing keys are zero. */
+function mixPose(a, b, t) {
+  for (const key of POSE_KEYS) {
+    const pa = a[key];
+    const pb = b[key];
+    const o = _mixOut[key];
+    const ax = pa ? pa[0] : 0;
+    const ay = pa ? pa[1] : 0;
+    const az = pa ? pa[2] : 0;
+    const bx = pb ? pb[0] : 0;
+    const by = pb ? pb[1] : 0;
+    const bz = pb ? pb[2] : 0;
+    o[0] = ax + (bx - ax) * t;
+    o[1] = ay + (by - ay) * t;
+    o[2] = az + (bz - az) * t;
+  }
+  return _mixOut;
+}
+
+/** Scale a pose dict by amp: 0 gives rest, 1 gives the full pose. */
 function scalePose(pose, amp) {
-  const out = {};
   for (const key of POSE_KEYS) {
     const p = pose[key];
-    out[key] = p ? [p[0] * amp, p[1] * amp, p[2] * amp] : ZERO;
+    const o = _scaleOut[key];
+    o[0] = p ? p[0] * amp : 0;
+    o[1] = p ? p[1] * amp : 0;
+    o[2] = p ? p[2] * amp : 0;
   }
-  return out;
+  return _scaleOut;
 }
 
 export class CharacterAnimator {

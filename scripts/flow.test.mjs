@@ -3,12 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { GAME } from '../src/shared/config.js';
+import { startServer, connect } from './helpers.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -136,94 +135,6 @@ test('quitting cleans up timers, input, pause and roll state and tells the serve
 // ---------------------------------------------------------------------------
 // 1. Room leave cleanup on the server (real server, real WebSocket clients)
 // ---------------------------------------------------------------------------
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.once('error', reject);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-  });
-}
-
-async function startServer() {
-  const port = await freePort();
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: root,
-    env: { ...process.env, PORT: String(port), NODE_ENV: 'production' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let log = '';
-  child.stdout.on('data', (d) => (log += d));
-  child.stderr.on('data', (d) => (log += d));
-  for (let i = 0; i < 100; i++) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/api/health`);
-      if (res.ok) return { child, port, log: () => log };
-    } catch {
-      /* not up yet */
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  child.kill();
-  throw new Error(`server did not start: ${log}`);
-}
-
-function connect(port, name, room) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-    const inbox = [];
-    const waiters = [];
-    const push = (msg) => {
-      inbox.push(msg);
-      for (let i = 0; i < waiters.length; i++) {
-        if (waiters[i].match(msg)) {
-          const w = waiters.splice(i, 1)[0];
-          clearTimeout(w.timer);
-          w.resolve(msg);
-          return;
-        }
-      }
-    };
-    let booted = false;
-    const bootFail = (err) => {
-      if (!booted) reject(err);
-    };
-    ws.on('message', (raw) => {
-      const msg = JSON.parse(raw.toString());
-      if (!booted && msg.type === 'error') return bootFail(new Error(msg.message || msg.code));
-      push(msg);
-    });
-    ws.on('error', bootFail);
-    ws.on('close', () => bootFail(new Error('connection closed before welcome')));
-    const client = {
-      ws,
-      inbox,
-      send: (obj) => ws.send(JSON.stringify(obj)),
-      next(type, pred = () => true, ms = 3000) {
-        const match = (m) => m.type === type && pred(m);
-        const hit = inbox.find(match);
-        if (hit) return Promise.resolve(hit);
-        return new Promise((res, rej) => {
-          const w = { match, resolve: res };
-          w.timer = setTimeout(() => rej(new Error(`timeout waiting for ${type}; got ${inbox.map((m) => m.type).join(',')}`)), ms);
-          waiters.push(w);
-        });
-      },
-      closed: new Promise((res) => ws.on('close', () => res(true))),
-    };
-    ws.on('open', () => {
-      client.send({ type: 'hello', name, cls: 'duelist', room: room || undefined });
-      client.next('welcome').then((msg) => {
-        booted = true;
-        resolve(client);
-        return msg;
-      }, bootFail);
-    });
-  });
-}
 
 test('room leave: guest slot is freed and the host is told; host leave closes the room', async () => {
   const srv = await startServer();

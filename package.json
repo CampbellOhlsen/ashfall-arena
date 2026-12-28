@@ -1,6 +1,6 @@
 {
   "name": "ashfall-arena",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Ashfall Arena - a 3D melee PvP browser game for up to 6 players.",
