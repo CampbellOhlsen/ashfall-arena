@@ -12,33 +12,44 @@ endpoints and two WebSocket channels on the same port and host.
 | `GET` | `/` and `/assets/*` | The built client (`dist/` in production, Vite middleware in dev) | Any other `GET` returns `index.html`. |
 
 Errors are never returned as HTML for the two API routes; they are small JSON objects.
+Every response carries `X-Content-Type-Options: nosniff`, and the `X-Powered-By`
+banner is off. Unknown paths outside `/api/` return the client page (a single-page
+app); path traversal outside the built folder is refused by the static host.
 
 ## WebSocket channels
 
 Browsers may only connect from the same site: an `Origin` header that does not match
-the `Host` is refused with `403`. Missing `Origin` (tools and tests) is allowed. Each
-client address may hold at most `MAX_SOCKETS_PER_IP` sockets (default 64, counted over
-both channels); above that the upgrade is refused with `429`.
+the `Host` is refused with `403` (an `Origin: null` value is refused too). Missing
+`Origin` (tools and tests) is allowed. Each client address may hold at most
+`MAX_SOCKETS_PER_IP` sockets (default 64, counted over both channels); above that the
+upgrade is refused with `429`. The address is the TCP peer address, so behind a
+reverse proxy or tunnel all players share the proxy's address and therefore the one
+cap; keep the default generous there.
 
-Every socket answers WebSocket pings (dead connections are dropped by the heartbeat,
-see below). The server does not send pings on game sockets.
+Both channels count messages per socket: more than 140 messages in a rolling second
+sends `error` with code `RATE_LIMIT` and closes that socket. A socket that is
+closing or closed does not act on more messages. Every socket answers WebSocket
+pings: a socket that misses one pong is terminated by the heartbeat sweep
+(`HEARTBEAT_MS`). The server does not send pings on game sockets.
 
 ### `/presence` — main-menu presence
 
 Open one socket per menu tab. It carries no game data. Its only job is to make the tab
 count in `/api/online`.
 
-- Messages from the client are ignored.
-- Maximum payload 1 KiB.
+- Messages from the client are ignored (they never create or join a room and nothing
+  is sent back), except that a message flood closes the socket (`RATE_LIMIT`).
+- Maximum payload 1 KiB; a larger frame closes the socket (code 1009).
 - The server pings every `HEARTBEAT_MS` (default 30000). A socket that misses one pong
   is terminated, so a closed or disconnected tab leaves the count at once.
 
 ### `/ws` — game socket
 
-Messages are JSON objects with a `type` field. Maximum payload 8 KiB. Unknown types,
-malformed JSON and non-object messages are ignored without a reply. Each socket may
-send at most 140 messages per second; above that the server sends `error` with code
-`RATE_LIMIT` and closes the socket.
+Messages are JSON objects with a `type` field. Maximum payload 8 KiB. Unknown types
+(including names such as `constructor` or `toString`, which are not looked up on
+`Object.prototype`), malformed JSON and non-object messages are ignored without a
+reply. Each socket may send at most 140 messages per second; above that the server
+sends `error` with code `RATE_LIMIT` and closes the socket.
 
 A socket may be in one room at a time. The first message must be `hello` (create or
 join); `hello` on a socket that already joined is ignored. After `leave`, the server
@@ -55,8 +66,8 @@ closes the socket.
 | `dodge` | `dx`, `dz` | While playing | The roll: costs 20 stamina, 280 ms of i-frames, 420 ms cooldown. Broadcast as `dodge`. |
 | `setLoadout` | `cls` | Lobby or ended only | Changes the class. Reply: `error` with `CLASS_LOCKED` while a round is running. |
 | `start` | — | Host, lobby or ended | Starts (or restarts) the round. Reply: `roundStart`; non-host gets `error` with `NOT_HOST`. |
-| `ragdoll` | `victimId`, `parts`, `settled` | Host only | Relays a dead body's bone poses (at most 12 parts of 7 numbers). Others get `ragdoll`. |
-| `leave` | — | Anytime | Clean leave. Host: the room closes (`roomClosed` to the others). Guest: the slot is freed (`notice` to the others). Reply: `left`, then the socket closes. |
+| `ragdoll` | `victimId`, `parts`, `settled` | Host only | Relays a dead body's bone poses: at most 12 parts, each 7 finite numbers with an absolute value of at most 100000 (numeric strings are accepted), rounded to 3 decimals. Any bad part drops the whole message. Others get `ragdoll`. |
+| `leave` | — | Anytime | Clean leave. Host: the room closes (`roomClosed` to the others). Guest: the slot is freed (`notice` to the others). Reply: `left`, then the socket closes. Messages after `leave` are ignored. |
 | `ping` | `t` | Anytime | Reply: `pong` with the same `t`. |
 
 #### Server → client
@@ -86,10 +97,16 @@ closes the socket.
   the **server** knows: running, mid-swing, blocking, in a dodge window, stunned, or
   out of play. A client flag such as `dodging` never raises the cap.
 - The cap is paid from an allowance bucket (`STATE_CAP.bucket` = 0.3 m). The bucket
-  refills at the cap for the time that really passed between messages and is spent by
-  the distance moved. A teleport request or a burst of messages therefore moves a
-  fighter only a few tenths of a metre.
-- Facing is stored in `[0, 2π)`. `aim` is clamped to [−1, 1].
+  refills at the cap for the time that really passed between messages (at most 0.3 s
+  per message) and is spent by the distance moved. A teleport request or a burst of
+  messages therefore moves a fighter only a few tenths of a metre, while a normal run
+  (under the cap) is never slowed down.
+- A dodge (280 ms window, 420 ms cooldown, 20 stamina) raises the cap to 12.5 m/s for
+  the length of the server's own window only. An attack inside the window is refused
+  with `attackRejected` reason `dodging`. After the window the cap is back to run speed.
+- An invalid `state` (non-finite `x` or `z`) is ignored and does not use up the
+  elapsed time of the next one. Facing is stored in `[0, 2π)`. `aim` is clamped to
+  [−1, 1].
 
 ## Environment variables
 

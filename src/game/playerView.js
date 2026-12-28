@@ -451,20 +451,16 @@ export class PlayerView {
   startRagdoll(physics, info = {}) {
     if (this.ragdoll) return true;
     if (!this.rig.bones) return false;
-    // A ragdoll captures the standing skeleton: undo any roll pose first.
+    // A ragdoll captures the standing skeleton: undo any roll pose first, then refresh
+    // the world matrices once so every captured bone position is current.
     this.endRoll();
+    this.rig.group.updateMatrixWorld(true);
     const base = {};
     for (const def of RAGDOLL_LAYOUT) {
       const world = this._boneWorld(def.bone);
       if (!world) return false;
+      if (def.end) world.end = this._boneWorld(def.end);
       base[def.key] = world;
-      if (def.end) base[def.key].end = this._boneWorld(def.end);
-    }
-    this.rig.group.updateMatrixWorld(true);
-    // Re-read after the explicit matrix update so the capture is current.
-    for (const def of RAGDOLL_LAYOUT) {
-      const world = this._boneWorld(def.bone);
-      if (world) base[def.key] = { ...world, end: def.end ? this._boneWorld(def.end) : null };
     }
 
     const kick = classRagdollKick(info.cls || this.cls, info.heavy, info.reducedMotion);

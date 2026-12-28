@@ -588,20 +588,20 @@ export class PhysicsWorld {
       d.lod.quaternion.copy(d.body.quaternion);
       if (now - d.born > this.dropLife) this._removeDrop(d);
     }
-          // Freeze a ragdoll once it has come to rest, so settled bodies cost no simulation.
-      // A small wobble is allowed (limbs resting on the ground still creep a little);
-      // the age cap guarantees a limp body is at rest well before the respawn timer.
-      for (const rec of this.ragdolls.values()) {
-        if (rec.settled) continue;
-        let moving = false;
-        for (const { body } of rec.bodies) {
-          if (body.velocity.lengthSquared() > 0.09 || body.angularVelocity.lengthSquared() > 1.2) {
-            moving = true;
-            break;
-          }
+    // Freeze a ragdoll once it has come to rest, so settled bodies cost no simulation.
+    // A small wobble is allowed (limbs resting on the ground still creep a little);
+    // the age cap guarantees a limp body is at rest well before the respawn timer.
+    for (const rec of this.ragdolls.values()) {
+      if (rec.settled) continue;
+      let moving = false;
+      for (const { body } of rec.bodies) {
+        if (body.velocity.lengthSquared() > 0.09 || body.angularVelocity.lengthSquared() > 1.2) {
+          moving = true;
+          break;
         }
-        rec.settleTimer = moving ? 0 : rec.settleTimer + STEP;
-        if (rec.settleTimer >= 0.32 || performance.now() - rec.born > 2000) {
+      }
+      rec.settleTimer = moving ? 0 : rec.settleTimer + STEP;
+      if (rec.settleTimer >= 0.32 || performance.now() - rec.born > 2000) {
         rec.settled = true;
         for (const { body } of rec.bodies) {
           body.velocity.setZero();

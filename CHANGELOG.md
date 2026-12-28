@@ -4,6 +4,56 @@ All notable changes to Ashfall Arena. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions use
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] — 2026-12-28
+
+Second quality pass. No balance, hitbox, damage, timing or class value changed; the
+1.1.0 anti-cheat rules are kept as they were.
+
+### Server
+- A socket that is closing (rate limit or `leave`) no longer acts on messages that
+  are already in flight.
+- The message-type table has a null prototype: `{"type":"constructor"}` and other
+  `Object.prototype` names are ignored like any unknown type (before, one of them
+  could reach the server error path).
+- The `/presence` channel is rate limited like `/ws`: a message flood closes that
+  socket. Normal traffic is ignored as before.
+- Ragdoll relay rejects numbers that overflow after rounding (`1e300` became `null`
+  in JSON and put `NaN` into bones) and any value above 100000 in absolute value.
+- An invalid `state` message (non-finite `x`/`z`) no longer uses up the elapsed time
+  of the next valid one.
+- `sweepAttack` picks the best of its three swept rays in scalar code: no candidate
+  array, filter and sort for every attacker tick and target.
+- Responses carry `X-Content-Type-Options: nosniff`.
+
+### Client
+- The main menu starts its presence socket again when a join fails or the game
+  socket closes before the welcome (the tab was no longer counted and the online
+  badge stopped updating).
+- Nameplates no longer create an object and a CSS transform string every frame.
+- `Game.onSnapshot` reuses one set and one array; the HUD reuses its player list.
+- Locomotion clip changes take plain arguments (no options object per frame).
+- Pose helper functions are module-level (no closures per frame) and the model's
+  world rotation is inverted once per pose instead of once per bone (12 times).
+- Sound variations are cached per group after loading (no array per hit or step).
+- The camera rebuilds its projection only when the field of view changes.
+- Ragdoll capture reads the skeleton once, after one world-matrix update, instead
+  of twice.
+- `renderEndScreen`/lobby code unchanged; the ragdoll settle block in
+  `src/physics/world.js` was re-indented to match its block.
+
+### Tests
+- New `scripts/hardening.test.mjs`, 13 tests: movement allowance bucket (teleport,
+  burst, legal run), server dodge window (speed cap inside, attack rejected with
+  `dodging`, cooldown, cap drops after), `/presence` (counts, ignores messages,
+  flood closes, oversized frame closes with 1009, no room is created), prototype-key
+  types, malformed messages, name cleanup, ragdoll number bounds, HTTP headers and
+  path traversal.
+
+### Docs
+- `docs/API.md`: rate limit and limits on both channels, ragdoll number bounds,
+  prototype-key note, proxy note for the per-address cap, bucket and dodge rules.
+- `docs/ARCHITECTURE.md`, `README.md`: new test file and the hot-path notes.
+
 ## [1.1.0] — 2026-12-28
 
 Quality pass. No gameplay balance, hitbox, damage or timing values changed.

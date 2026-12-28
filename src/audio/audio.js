@@ -46,6 +46,7 @@ class AudioManager {
     this.musicStarted = false;
     this.musicNode = null;
     this._lastPick = {};
+    this._avail = {};
     this.muted = false;
     try {
       this.muted = localStorage.getItem(STORE_KEY) === '1';
@@ -113,6 +114,8 @@ class AudioManager {
       });
       if (!this.buffers[group]) this.buffers[group] = [];
       this.buffers[group][index] = buffer;
+      if (!this._avail[group]) this._avail[group] = [];
+      if (!this._avail[group].includes(index)) this._avail[group].push(index);
       this.loaded += 1;
     } catch (err) {
       this.failed.push(file);
@@ -143,10 +146,8 @@ class AudioManager {
   _voice(group, bus, gain, { rate = 1, rateJitter = 0.04, gainJitter = 0.08 } = {}) {
     if (this.muted || !this.ctx || !bus) return;
     const list = this.buffers[group];
-    if (!list || !list.length) return;
-    const available = [];
-    for (let i = 0; i < list.length; i++) if (list[i]) available.push(i);
-    if (!available.length) return;
+    const available = this._avail[group];
+    if (!list || !available || !available.length) return;
     let pick = available[Math.floor(Math.random() * available.length)];
     // Do not play the same variation twice in a row when there is a choice.
     if (available.length > 1 && pick === this._lastPick[group]) {

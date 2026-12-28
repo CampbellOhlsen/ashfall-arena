@@ -299,6 +299,9 @@ function startPresence() {
       ws = new WebSocket(PRESENCE_URL);
     } catch {
       setOnlineText("Can't count players right now", 'offline');
+      presenceRetry = setTimeout(() => {
+        if (!joined && !connecting) open();
+      }, ONLINE_POLL_MS);
       return;
     }
     presenceWs = ws;
@@ -379,6 +382,8 @@ function startHello(room) {
       game.onDisconnect('The room connection closed. The host may have left, or the server restarted.');
     } else {
       setConnecting(false);
+      // Never joined: back on the menu, so start counting this tab again.
+      startPresence();
     }
   });
 
@@ -451,8 +456,11 @@ function startHello(room) {
     if (net !== client) return;
     net = null;
     game.setNet(null);
+    client.close();
     setConnecting(false);
     setLandingHint(err && err.message ? err.message : 'Could not connect to the game server.', 'error');
+    // The menu presence socket was stopped for the join; start it again so the tab is counted.
+    startPresence();
   });
 }
 
@@ -1065,6 +1073,8 @@ function updateNameplate(id, view, w, h) {
       name: '',
       color: '',
       display: '',
+      px: -1,
+      py: -1,
       transform: '',
       width: '',
     };
@@ -1079,15 +1089,20 @@ function updateNameplate(id, view, w, h) {
     st.color = view.colorCss;
     st.el.style.setProperty('--np-color', view.colorCss);
   }
-  const { display, transform } = nameplatePlacement(view, w, h);
+  const display = nameplateDisplay(view);
   if (st.display !== display) {
     st.display = display;
     st.el.style.display = display;
   }
   if (display !== 'block') return;
-  if (st.transform !== transform) {
-    st.transform = transform;
-    st.el.style.transform = transform;
+  // Round to 0.1 px so the transform string is rebuilt only when the label really moved.
+  const px = Math.round((_proj.x * 0.5 + 0.5) * w * 10) / 10;
+  const py = Math.round((-_proj.y * 0.5 + 0.5) * h * 10) / 10;
+  if (st.px !== px || st.py !== py) {
+    st.px = px;
+    st.py = py;
+    st.transform = `translate(${px}px, ${py}px) translate(-50%, -100%)`;
+    st.el.style.transform = st.transform;
   }
   const width = `${clamp(view.hp, 0, 100)}%`;
   if (st.width !== width) {
@@ -1096,17 +1111,12 @@ function updateNameplate(id, view, w, h) {
   }
 }
 
-/** Screen placement of one nameplate, or display 'none' when it is off screen or hidden. */
-function nameplatePlacement(view, w, h) {
-  if (view.animator.dead || view.occluded || !view.initialized) return { display: 'none', transform: '' };
+/** 'block' when the nameplate is on screen, else 'none'. Projects into the shared _proj vector. */
+function nameplateDisplay(view) {
+  if (view.animator.dead || view.occluded || !view.initialized) return 'none';
   _proj.set(view.x, view.y + 2.12, view.z).project(game.camera);
-  if (_proj.z > 1 || _proj.z < -1 || Math.abs(_proj.x) > 1.15 || Math.abs(_proj.y) > 1.15) {
-    return { display: 'none', transform: '' };
-  }
-  return {
-    display: 'block',
-    transform: `translate(${(_proj.x * 0.5 + 0.5) * w}px, ${(-_proj.y * 0.5 + 0.5) * h}px) translate(-50%, -100%)`,
-  };
+  if (_proj.z > 1 || _proj.z < -1 || Math.abs(_proj.x) > 1.15 || Math.abs(_proj.y) > 1.15) return 'none';
+  return 'block';
 }
 
 // ---------------------------------------------------------------------------
@@ -1200,11 +1210,7 @@ function bindUiEvents() {
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
     if (e.code === 'KeyH' && !e.repeat) {
-      if ($('loading').classList.contains('hidden') && !joined) {
-        setHelp(!helpOpen);
-      } else if (joined) {
-        setHelp(!helpOpen);
-      }
+      if ($('loading').classList.contains('hidden') || joined) setHelp(!helpOpen);
     } else if (e.code === 'Escape' && helpOpen) {
       setHelp(false);
     }

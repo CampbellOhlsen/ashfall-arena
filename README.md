@@ -36,7 +36,7 @@ To run the dev server without the full build: `node scripts/fetch-models.mjs && 
 
 ## Play online
 
-- **Live link (temporary tunnel):** <https://txici-15-204-65-178.free.pinggy.net/>
+- **Live link (temporary tunnel):** <https://woauv-15-204-65-178.free.pinggy.net/>
   This is the production build from this repo (`npm run build` + `npm start`), served
   through a free Pinggy HTTPS tunnel. Free Pinggy tunnels last 60 minutes, show a
   one-time "Enter site" page, and stop when the tunnel process ends. Use this link
@@ -96,6 +96,7 @@ node --test --experimental-test-coverage scripts/*.test.mjs   # with line covera
 | `scripts/classes.test.mjs` | class table, selection rules, balance spread, shared rule math |
 | `scripts/flow.test.mjs` | controls and help text, roll values, knight models and credits, pause/quit flow, room leave, online count, menu wiring |
 | `scripts/server.test.mjs` | real server with real WebSocket clients: hits, kill, respawn, block, parry, guard break, roll i-frames/cooldown, speed limits, protocol edge cases, room full, rate limit, ragdoll relay, Origin check, per-address cap, heartbeat, presence and room leak cycles |
+| `scripts/hardening.test.mjs` | movement allowance bucket (teleport, burst, legal run), server roll window and cooldown, `/presence` channel (ignored messages, flood, oversized frame, counting), prototype-key and malformed messages, name cleanup, ragdoll number bounds, HTTP headers and path traversal |
 | `scripts/perf.test.mjs` | loose budgets for the shared hot paths: hit sweep, movement helpers, occlusion cull |
 
 ## Documentation

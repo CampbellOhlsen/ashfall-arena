@@ -34,8 +34,13 @@ browser (src/main.js)                          server (server.js)
   `stateSpeedCap` and an allowance bucket (`STATE_CAP.bucket`). The server never
   trusts client flags for speed.
 - **Sockets**: `/ws` (game) and `/presence` (menu count). Both are checked for a
-  same-site `Origin`, capped per client address, and swept by a ping/pong heartbeat
-  (`HEARTBEAT_MS`). `/api/online` = presence sockets + game sockets.
+  same-site `Origin`, capped per client address, rate limited per socket
+  (`withinRateLimit`) and swept by a ping/pong heartbeat (`HEARTBEAT_MS`).
+  `/api/online` = presence sockets + game sockets. The message-type table has a null
+  prototype, so a type such as `constructor` is simply an unknown type.
+- **Hot paths**: `sweepAttack` picks the best of its three swept rays in scalar code
+  (no candidate array, filter or sort per tick); snapshots are serialised once per
+  event and sent as one string to every socket.
 
 ## Shared rules (`src/shared/config.js`)
 
@@ -70,7 +75,15 @@ the collision helpers. Change balance here, never in two places.
 - Occlusion culling (`src/core/occlusion.js`) uses scalar math only: no per-frame
   allocations.
 - Particles upload buffers only when something is alive (`src/fx/particles.js`).
-- The pose blender reuses one scratch dict per blend kind (`mixPose`, `scalePose`).
+- The pose blender reuses one scratch dict per blend kind (`mixPose`, `scalePose`),
+  the bone helpers are module functions (no closures per frame), and the model's world
+  rotation is inverted once per pose instead of once per bone.
+- Locomotion clip switches take plain arguments (no options object per frame).
+- `Game.onSnapshot` reuses one `Set` and one array for the 20 Hz snapshot; the HUD
+  reuses its player list array; the camera sets its field of view only when it
+  changes; nameplates rebuild their CSS transform only when the rounded position moves.
+- Audio keeps a cached list of loaded variations per group, so a hit or a step does
+  not build one.
 
 ## Tests
 
@@ -81,6 +94,7 @@ the collision helpers. Change balance here, never in two places.
 | `scripts/classes.test.mjs` | class table, selection rules, balance spread, shared rule math |
 | `scripts/flow.test.mjs` | controls and help text, roll values, knights and credits, pause/quit, room leave, online count, menu wiring |
 | `scripts/server.test.mjs` | real server + real WebSocket clients: hits, kill, respawn, block, parry, guard break, dodge, speed limits, protocol edge cases, room full, rate limit, ragdoll relay, Origin check, per-address cap, heartbeat, presence and room leak cycles |
+| `scripts/hardening.test.mjs` | the movement allowance bucket (teleport, burst, legal run), the server dodge window and cooldown, the `/presence` channel (ignored messages, flood, oversized frame, counting), prototype-key and malformed messages, name cleanup, the ragdoll number bounds, HTTP headers and path traversal |
 | `scripts/helpers.mjs` | shared test utilities (start the server, connect clients, read `/api/online`) |
 
 `node --test --experimental-test-coverage scripts/*.test.mjs` prints line coverage for

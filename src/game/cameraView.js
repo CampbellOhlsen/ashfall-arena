@@ -7,6 +7,13 @@ const _camFwd = { x: 0, z: 0 };
 const _camRight = { x: 0, z: 0 };
 const _camSafe = { x: 0, y: 0, z: 0 };
 
+/** Set the field of view and rebuild the projection only when it really changes. */
+function setFov(cam, fov) {
+  if (cam.fov === fov) return;
+  cam.fov = fov;
+  cam.updateProjectionMatrix();
+}
+
 /** Aim value used when the camera ray is not usable (menu, lobby, camera behind the target). */
 export function aimFallback(camPitch) {
   return clamp(0.6 - camPitch * 1.9, -1, 1);
@@ -144,8 +151,7 @@ export const cameraViewMethods = {
     const rad = 14.2 + Math.sin(t * 0.09) * 0.9;
     cam.position.set(Math.sin(ang) * rad, 5.6 + Math.sin(t * 0.12) * 0.6, Math.cos(ang) * rad);
     cam.lookAt(0, 1.9, 0);
-    cam.fov = 55;
-    cam.updateProjectionMatrix();
+    setFov(cam, 55);
     this.cinematicFocus = 15;
     camInfo.focus = 15;
     camInfo.cinematic = false;
@@ -158,14 +164,17 @@ export const cameraViewMethods = {
     let cy = 1.2;
     let cz = 0;
     let n = 0;
-    for (const p of this.snapshot?.players || []) {
-      const v = this.views.get(p.id);
-      if (!v) continue;
-      if (p.alive || n === 0) {
-        cx += v.x;
-        cz += v.z;
-        cy += groundHeight(v.x, v.z) + 1.1;
-        n++;
+    const players = this.snapshot ? this.snapshot.players : null;
+    if (players) {
+      for (const p of players) {
+        const v = this.views.get(p.id);
+        if (!v) continue;
+        if (p.alive || n === 0) {
+          cx += v.x;
+          cz += v.z;
+          cy += groundHeight(v.x, v.z) + 1.1;
+          n++;
+        }
       }
     }
     if (n > 0) {
@@ -181,8 +190,7 @@ export const cameraViewMethods = {
     const safe = this._collideCamera(this._tmpV.set(cx, cy, cz), cam.position);
     cam.position.set(safe.x, Math.max(safe.y, cy + 1.2), safe.z);
     cam.lookAt(cx, cy + 0.25, cz);
-    cam.fov = 46;
-    cam.updateProjectionMatrix();
+    setFov(cam, 46);
     const focus = cam.position.distanceTo(this._tmpV.set(cx, cy + 0.3, cz));
     camInfo.focus = Math.max(3, focus);
     camInfo.cinematic = true;
@@ -213,10 +221,7 @@ export const cameraViewMethods = {
     // A landed hit gives the attacker a small downward thump and a hint of roll.
     if (st.kickPitch) cam.rotateX(st.kickPitch);
     if (st.kickRoll) cam.rotateZ(st.kickRoll);
-    if (cam.fov !== 58) {
-      cam.fov = 58;
-      cam.updateProjectionMatrix();
-    }
+    setFov(cam, 58);
     camInfo.focus = 0;
     camInfo.cinematic = false;
     return camInfo;
@@ -243,7 +248,7 @@ export const cameraViewMethods = {
       timeLeftMs: snap?.timeLeftMs || 0,
       scoreLimit: snap?.scoreLimit || GAME.scoreLimit,
       roundSeconds: snap?.roundSeconds || GAME.roundSeconds,
-      players: (snap?.players || []).map((p) => this._buildPlayerHud(p)),
+      players: this._buildPlayersHud(snap),
       winnerId: snap?.winnerId ?? null,
       isDraw: !!snap?.isDraw,
       stats: this.showStats ? this.stats : null,
@@ -266,6 +271,14 @@ export const cameraViewMethods = {
       cinematic: this.cinematicActive,
       manualCinematic: this.manualCinematic,
     };
+  },
+
+  /** Reused array: the HUD reads it during the same call, so no array per update. */
+  _buildPlayersHud(snap) {
+    const list = this._hudPlayers || (this._hudPlayers = []);
+    list.length = 0;
+    if (snap) for (const p of snap.players) list.push(this._buildPlayerHud(p));
+    return list;
   },
 
   _buildPlayerHud(p) {

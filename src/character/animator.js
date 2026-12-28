@@ -93,7 +93,7 @@ const _qModel = new THREE.Quaternion();
 const _qChain = new THREE.Quaternion();
 const _qChain2 = new THREE.Quaternion();
 const _qParent = new THREE.Quaternion();
-const _qGroup = new THREE.Quaternion();
+const _qGroupInv = new THREE.Quaternion();
 const _qChest = new THREE.Quaternion();
 const _tgt = new THREE.Vector3();
 const _downR = new THREE.Vector3(-0.64, -0.77, 0);
@@ -131,6 +131,32 @@ function mixPose(a, b, t) {
     o[2] = az + (bz - az) * t;
   }
   return _mixOut;
+}
+
+/** Euler triple of `pose[key]` (zero when missing) as a quaternion. */
+function setEuler(pose, key, q) {
+  const a = pose[key];
+  _euler.set(a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0, 'YXZ');
+  return q.setFromEuler(_euler);
+}
+
+/** Turn `q` from the bone's rest direction to the pose direction for `key`. */
+function aimBone(rest, pose, key, q, fallback) {
+  const a = pose[key];
+  const r = rest[key] || fallback;
+  _tgt.set(a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0);
+  if (_tgt.lengthSq() < 1e-6) return q.identity();
+  _tgt.normalize();
+  return q.setFromUnitVectors(r, _tgt);
+}
+
+/** Turn `q` so the weapon (a child of Hand_R) points along the pose blade direction. */
+function aimBlade(rest, pose, q) {
+  const a = pose.blade;
+  _tgt.set(a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0);
+  if (_tgt.lengthSq() < 1e-6) _tgt.copy(_bladeRest);
+  _tgt.normalize();
+  return q.setFromUnitVectors(rest.blade || _bladeRest, _tgt);
 }
 
 /** Scale a pose dict by amp: 0 gives rest, 1 gives the full pose. */
@@ -304,9 +330,9 @@ export class CharacterAnimator {
   }
 
   /** Switch to a looping clip. Returns the action, or null when the clip is missing. */
-  _playLoop(name, { timeScale = 1, fade = 0.18, key = null } = {}) {
+  _playLoop(name, timeScale = 1, fade = 0.18) {
     if (!this.mixer) return null;
-    const k = key || `loop:${name}`;
+    const k = `loop:${name}`;
     if (k === this.currentKey && this.current) {
       this.current.timeScale = timeScale;
       return this.current;
@@ -365,56 +391,38 @@ export class CharacterAnimator {
     if (!bone || !bone.parent) return;
     bone.parent.updateWorldMatrix(true, false);
     bone.parent.getWorldQuaternion(_qParent);
-    this.rig.group.getWorldQuaternion(_qGroup);
-    _qParent.premultiply(_qGroup.invert()); // parent orientation in the model's frame
+    _qParent.premultiply(_qGroupInv); // parent orientation in the model's frame
     bone.quaternion.copy(_qParent.invert()).multiply(qModel);
     this._posed.push(key);
   }
 
   /** Apply a pose dict (spine Euler triples; limb directions) to the rig bones. */
   _applyPose(pose) {
-    const setEuler = (key, q) => {
-      const a = pose[key];
-      _euler.set(a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0, 'YXZ');
-      return q.setFromEuler(_euler);
-    };
+    // The model's world rotation is the same for every bone, so invert it once.
+    this.rig.group.getWorldQuaternion(_qGroupInv).invert();
     // Spine chain: spine -> chest -> head (angles are relative to the parent bone).
-    setEuler('spine', _qChain);
+    setEuler(pose, 'spine', _qChain);
     this._poseBone('spine', _qChain);
-    setEuler('chest', _qModel);
+    setEuler(pose, 'chest', _qModel);
     _qChest.copy(_qChain).multiply(_qModel);
     this._poseBone('chest', _qChest);
-    setEuler('head', _qModel);
+    setEuler(pose, 'head', _qModel);
     _qChain2.copy(_qChest).multiply(_qModel);
     this._poseBone('head', _qChain2);
     // Limbs: turn each bone from its rest direction to the pose direction.
     const rest = this.rig.restDir || {};
-    const aim = (key, q, fallback) => {
-      const a = pose[key];
-      const r = rest[key] || fallback;
-      _tgt.set(a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0);
-      if (_tgt.lengthSq() < 1e-6) return q.identity();
-      _tgt.normalize();
-      return q.setFromUnitVectors(r, _tgt);
-    };
-    aim('armR', _qChain, _downR); this._poseBone('upperArmR', _qChain);
-    aim('elbowR', _qChain, _downR); this._poseBone('lowerArmR', _qChain);
+    aimBone(rest, pose, 'armR', _qChain, _downR); this._poseBone('upperArmR', _qChain);
+    aimBone(rest, pose, 'elbowR', _qChain, _downR); this._poseBone('lowerArmR', _qChain);
     // The weapon is a child of Hand_R, so turn the hand bone to aim the blade.
-    {
-      const a = pose.blade;
-      _tgt.set(a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0);
-      if (_tgt.lengthSq() < 1e-6) _tgt.copy(_bladeRest);
-      _tgt.normalize();
-      _qChain.setFromUnitVectors(rest.blade || _bladeRest, _tgt);
-      this._poseBone('handR', _qChain);
-    }
-    aim('armL', _qChain, _downL); this._poseBone('upperArmL', _qChain);
-    aim('elbowL', _qChain, _downL); this._poseBone('lowerArmL', _qChain);
+    aimBlade(rest, pose, _qChain);
+    this._poseBone('handR', _qChain);
+    aimBone(rest, pose, 'armL', _qChain, _downL); this._poseBone('upperArmL', _qChain);
+    aimBone(rest, pose, 'elbowL', _qChain, _downL); this._poseBone('lowerArmL', _qChain);
     this._poseBone('handL', _qChain);
-    aim('legR', _qChain, _down); this._poseBone('upperLegR', _qChain);
-    aim('kneeR', _qChain, _down); this._poseBone('lowerLegR', _qChain);
-    aim('legL', _qChain, _down); this._poseBone('upperLegL', _qChain);
-    aim('kneeL', _qChain, _down); this._poseBone('lowerLegL', _qChain);
+    aimBone(rest, pose, 'legR', _qChain, _down); this._poseBone('upperLegR', _qChain);
+    aimBone(rest, pose, 'kneeR', _qChain, _down); this._poseBone('lowerLegR', _qChain);
+    aimBone(rest, pose, 'legL', _qChain, _down); this._poseBone('upperLegL', _qChain);
+    aimBone(rest, pose, 'kneeL', _qChain, _down); this._poseBone('lowerLegL', _qChain);
   }
 
   /** Attack pose: windup to the ready pose, fast swing to the strike pose, recover. */
@@ -563,20 +571,20 @@ export class CharacterAnimator {
   /** Locomotion blend tree: idle, walk, run, strafe and backpedal use the three clips. */
   _clipLocomotion(effSpeed, localFwd, localRight, run) {
     if (effSpeed < 0.3) {
-      this._playLoop('Idle', { timeScale: 1, fade: 0.2 });
+      this._playLoop('Idle', 1, 0.2);
       return;
     }
     const absF = Math.abs(localFwd);
     const absR = Math.abs(localRight);
     if (absR > absF * 1.15) {
       // No strafe clip: the run cycle, slowed, reads as a side step.
-      this._playLoop('Run', { timeScale: clamp(effSpeed / 3.6, 0.4, 0.95), fade: 0.14 });
+      this._playLoop('Run', clamp(effSpeed / 3.6, 0.4, 0.95), 0.14);
     } else if (localFwd < -0.25) {
-      this._playLoop('Walk', { timeScale: clamp(effSpeed / GAME.walkSpeed, 0.55, 1.3), fade: 0.14 });
+      this._playLoop('Walk', clamp(effSpeed / GAME.walkSpeed, 0.55, 1.3), 0.14);
     } else if (effSpeed < 3.1) {
-      this._playLoop('Walk', { timeScale: clamp(effSpeed / GAME.walkSpeed, 0.6, 1.7), fade: 0.16 });
+      this._playLoop('Walk', clamp(effSpeed / GAME.walkSpeed, 0.6, 1.7), 0.16);
     } else {
-      this._playLoop('Run', { timeScale: clamp((effSpeed / run) * 1.15, 0.7, 1.45), fade: 0.16 });
+      this._playLoop('Run', clamp((effSpeed / run) * 1.15, 0.7, 1.45), 0.16);
     }
   }
 

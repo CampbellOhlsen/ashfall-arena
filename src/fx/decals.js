@@ -11,6 +11,7 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 const TYPES = ['blood', 'scratch', 'impact'];
+const TYPE_INDEX = { blood: 0, scratch: 1, impact: 2 };
 
 const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
@@ -79,7 +80,7 @@ export class DecalSystem {
     this.cursor = (this.cursor + 1) % this.max;
     this.count = Math.min(this.max, this.count + 1);
     const prev = this.slotType[slot];
-    const next = TYPES.indexOf(type);
+    const next = TYPE_INDEX[type];
     if (prev !== -1 && prev !== next) {
       // Hide the old decal of another type that lived in this slot.
       const oldType = TYPES[prev];

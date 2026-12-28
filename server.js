@@ -38,6 +38,10 @@ const DEV = process.env.NODE_ENV !== 'production';
 
 const app = express();
 app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  next();
+});
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, rooms: rooms.size, players: [...rooms.values()].reduce((n, r) => n + r.players.size, 0) });
@@ -131,6 +135,24 @@ function broadcast(room, obj, exceptPlayerId = null) {
     if (p.id === exceptPlayerId) continue;
     if (p.ws.readyState === 1) p.ws.send(data);
   }
+}
+
+/** Sliding one-second message window per socket. Returns false when the limit is passed. */
+function withinRateLimit(ws, now, limit = MAX_MSG_PER_SEC) {
+  if (now - ws.msgWindow.start > 1000) {
+    ws.msgWindow.start = now;
+    ws.msgWindow.count = 0;
+  }
+  ws.msgWindow.count += 1;
+  if (ws.msgWindow.count <= limit) return true;
+  send(ws, { type: 'error', code: 'RATE_LIMIT', message: 'Too many messages.' });
+  ws.close();
+  return false;
+}
+
+/** Give a freshly accepted socket its message window. */
+function attachMessageWindow(ws) {
+  ws.msgWindow = { start: nowMs(), count: 0 };
 }
 
 function sanitizeName(raw) {
@@ -550,6 +572,14 @@ function broadcastKill(room, attacker, target, atk, hb, now) {
 
 const ZONE_PRIORITY = { head: 3, torso: 2, limb: 1 };
 
+/** True when `hit` wins over `best`: higher zone priority first, then the earlier contact. */
+function hitBeats(hit, best) {
+  if (!hit) return false;
+  if (!best) return true;
+  const dz = (ZONE_PRIORITY[hit.zone] || 0) - (ZONE_PRIORITY[best.zone] || 0);
+  return dz > 0 || (dz === 0 && hit.t < best.t);
+}
+
 function sweepAttack(room, attacker, atk, from, to, fromHilt, toHilt, now) {
   const w = WEAPONS[atk.weapon] || WEAPONS.sword;
   for (const target of room.players.values()) {
@@ -561,14 +591,23 @@ function sweepAttack(room, attacker, atk, from, to, fromHilt, toHilt, now) {
     // Three swept rays per frame: the tip between the previous and current sample,
     // and the full blade (hilt to tip) at the current and previous sample. The blade
     // rays catch close or short targets that the tip's outer arc never touches.
-    const candidates = [
-      [sweepAgainstHitboxes(from.x, from.y, from.z, to.x, to.y, to.z, boxes, w.tipRadius), from, to],
-      [sweepAgainstHitboxes(toHilt.x, toHilt.y, toHilt.z, to.x, to.y, to.z, boxes, w.tipRadius * 0.9), toHilt, to],
-      [sweepAgainstHitboxes(fromHilt.x, fromHilt.y, fromHilt.z, from.x, from.y, from.z, boxes, w.tipRadius * 0.9), fromHilt, from],
-    ].filter((c) => c[0]);
-    if (!candidates.length) continue;
-    candidates.sort((a, b) => (ZONE_PRIORITY[b[0].zone] - ZONE_PRIORITY[a[0].zone]) || (a[0].t - b[0].t));
-    const [hit, segA, segB] = candidates[0];
+    // Pick the best of the three sweeps in scalar code (no array, filter or sort per tick).
+    let hit = sweepAgainstHitboxes(from.x, from.y, from.z, to.x, to.y, to.z, boxes, w.tipRadius);
+    let segA = from;
+    let segB = to;
+    const curHit = sweepAgainstHitboxes(toHilt.x, toHilt.y, toHilt.z, to.x, to.y, to.z, boxes, w.tipRadius * 0.9);
+    if (hitBeats(curHit, hit)) {
+      hit = curHit;
+      segA = toHilt;
+      segB = to;
+    }
+    const prevHit = sweepAgainstHitboxes(fromHilt.x, fromHilt.y, fromHilt.z, from.x, from.y, from.z, boxes, w.tipRadius * 0.9);
+    if (hitBeats(prevHit, hit)) {
+      hit = prevHit;
+      segA = fromHilt;
+      segB = from;
+    }
+    if (!hit) continue;
     atk.hitSet.add(target.id);
     const hx = segA.x + (segB.x - segA.x) * hit.t;
     const hy = segA.y + (segB.y - segA.y) * hit.t;
@@ -666,8 +705,13 @@ function trackLiveness(ws) {
 
 presenceWss.on('connection', (ws) => {
   trackLiveness(ws);
+  attachMessageWindow(ws);
   ws.on('error', () => {});
-  ws.on('message', () => {});
+  // The menu sends nothing on this channel; messages are ignored, but a flood still closes it.
+  ws.on('message', () => {
+    if (ws.readyState !== 1) return;
+    withinRateLimit(ws, nowMs());
+  });
 });
 
 // Drop sockets whose connection died without a close (silent network loss) so the
@@ -745,20 +789,13 @@ wss.on('connection', (ws) => {
   sockets.add(ws);
   trackLiveness(ws);
   ws.meta = { room: null, playerId: null };
-  ws.msgWindow = { start: nowMs(), count: 0 };
+  attachMessageWindow(ws);
 
   ws.on('message', (raw) => {
+    // A socket that is closing (rate limit, leave) must not act on more messages.
+    if (ws.readyState !== 1) return;
     const now = nowMs();
-    if (now - ws.msgWindow.start > 1000) {
-      ws.msgWindow.start = now;
-      ws.msgWindow.count = 0;
-    }
-    ws.msgWindow.count += 1;
-    if (ws.msgWindow.count > MAX_MSG_PER_SEC) {
-      send(ws, { type: 'error', code: 'RATE_LIMIT', message: 'Too many messages.' });
-      ws.close();
-      return;
-    }
+    if (!withinRateLimit(ws, now)) return;
 
     let msg;
     try {
@@ -797,7 +834,9 @@ wss.on('connection', (ws) => {
   ws.on('error', () => {});
 });
 
-const MESSAGE_HANDLERS = {
+// Null prototype: a message like {"type":"constructor"} or {"type":"toString"} must not
+// find an Object.prototype member and get called as a handler.
+const MESSAGE_HANDLERS = Object.assign(Object.create(null), {
   setLoadout: handleSetLoadout,
   start: handleStart,
   state: handleState,
@@ -806,7 +845,7 @@ const MESSAGE_HANDLERS = {
   dodge: handleDodge,
   ragdoll: handleRagdoll,
   leave: handleLeave,
-};
+});
 
 function handleMessage(ws, msg, now) {
   if (msg.type === 'ping') {
@@ -911,11 +950,11 @@ function handleState(ws, room, p, msg, now) {
 
 /** Apply a client position/facing update, capped by the movement allowance bucket. */
 function updatePlayerState(room, p, msg, now) {
-  const elapsed = clamp((now - (p.lastStateAt || now)) / 1000, 0, 0.3);
-  p.lastStateAt = now;
   let nx = Number(msg.x);
   let nz = Number(msg.z);
   if (!Number.isFinite(nx) || !Number.isFinite(nz)) return;
+  const elapsed = clamp((now - (p.lastStateAt || now)) / 1000, 0, 0.3);
+  p.lastStateAt = now;
   nx = clamp(nx, -ARENA.groundSize, ARENA.groundSize);
   nz = clamp(nz, -ARENA.groundSize, ARENA.groundSize);
   const dx = nx - p.x;
@@ -1049,9 +1088,14 @@ function handleRagdoll(ws, room, p, msg, now) {
   const parts = [];
   for (const part of msg.parts) {
     if (!Array.isArray(part) || part.length !== 7) return;
-    const nums = part.map(Number);
-    if (nums.some((v) => !Number.isFinite(v))) return;
-    parts.push(nums.map((v) => Math.round(v * 1000) / 1000));
+    const nums = [];
+    for (const raw of part) {
+      const v = Number(raw);
+      // Rounding must keep a finite JSON number: 1e300 would overflow to Infinity -> null.
+      if (!Number.isFinite(v) || Math.abs(v) > 1e5) return;
+      nums.push(Math.round(v * 1000) / 1000);
+    }
+    parts.push(nums);
   }
   broadcast(room, { type: 'ragdoll', victimId: msg.victimId, parts, settled: !!msg.settled }, p.id);
 }

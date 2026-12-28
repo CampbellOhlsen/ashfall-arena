@@ -153,6 +153,9 @@ export class Game {
     // Occlusion state: true once at least one cull ran in the current session.
     this._occlusionActive = false;
     this._hudState = null;
+    // Reused by onSnapshot so a 20 Hz snapshot allocates no Set or key array.
+    this._present = new Set();
+    this._gone = [];
   }
 
   async init() {
@@ -601,7 +604,8 @@ export class Game {
     this.phase = snap.phase;
     this.snapshot = snap;
 
-    const present = new Set();
+    const present = this._present;
+    present.clear();
     for (const p of snap.players) {
       present.add(p.id);
       const isLocal = p.id === this.local.id;
@@ -613,9 +617,10 @@ export class Game {
     }
 
     // Drop views for players who left.
-    for (const id of [...this.views.keys()]) {
-      if (!present.has(id)) this._disposeView(id);
-    }
+    const gone = this._gone;
+    gone.length = 0;
+    for (const id of this.views.keys()) if (!present.has(id)) gone.push(id);
+    for (const id of gone) this._disposeView(id);
 
     if (snap.phase !== 'playing' && this.local.blocking) {
       this._stopLocalBlock(false);
@@ -857,29 +862,27 @@ export class Game {
     if (power >= 1.3) this.particles.dust(msg.hx, msg.hy, msg.hz, Math.round(2 + power));
     this.particles.blood(msg.hx, msg.hy, msg.hz, msg.dirX, msg.dirZ, msg.killed ? 34 : Math.round(16 + 2 * power), msg.heavy ? 1.25 : 1);
     if (!target) return;
+    this._cleanHitMarks(msg);
+    if (msg.killed) {
+      if (!target.deadHandled) target.die();
+      return;
+    }
+    // Stagger length matches the server hit stun; heavier weapons use a heavier clip.
+    const remain = msg.stunUntil ? Math.max(0, msg.stunUntil - now) : GAME.hitReactMs;
+    const strong = !!msg.heavy || power >= 1.3;
+    target.onHitReact(now, now + Math.max(160, remain) + 60, strong);
+    target.flash = Math.max(target.flash, Math.min(0.95, 0.62 + 0.12 * power));
+  }
+
+  /** Blood at the victim's feet and a weapon mark on a nearby pillar. */
+  _cleanHitMarks(msg) {
     this.decals.blood(msg.tx + (Math.random() - 0.5) * 0.8, msg.tz + (Math.random() - 0.5) * 0.8, msg.killed ? 1.75 : 0.95 + Math.random() * 0.25);
     if (msg.killed) {
       this.decals.blood(msg.tx + (Math.random() - 0.5) * 1.3, msg.tz + (Math.random() - 0.5) * 1.3, 1.25 + Math.random() * 0.4);
     }
-    // Weapon scratches on a nearby pillar add environmental wear.
     const attackerLocal = msg.attacker === this.local.id;
-    this.decals.addNearPillar(
-      msg.hx,
-      msg.hz,
-      msg.hy,
-      this.localAttackInfo && attackerLocal && this.localAttackInfo.heavy ? 'impact' : 'scratch',
-      msg.heavy ? 1.05 : 0.8,
-      2.4,
-    );
-    if (msg.killed) {
-      if (!target.deadHandled) target.die();
-    } else {
-      // Stagger length matches the server hit stun; heavier weapons use a heavier clip.
-      const remain = msg.stunUntil ? Math.max(0, msg.stunUntil - now) : GAME.hitReactMs;
-      const strong = !!msg.heavy || power >= 1.3;
-      target.onHitReact(now, now + Math.max(160, remain) + 60, strong);
-      target.flash = Math.max(target.flash, Math.min(0.95, 0.62 + 0.12 * power));
-    }
+    const mark = this.localAttackInfo && attackerLocal && this.localAttackInfo.heavy ? 'impact' : 'scratch';
+    this.decals.addNearPillar(msg.hx, msg.hz, msg.hy, mark, msg.heavy ? 1.05 : 0.8, 2.4);
   }
 
   _onLocalHurt(msg, power = 1) {
