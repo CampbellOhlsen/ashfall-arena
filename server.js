@@ -43,6 +43,12 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, rooms: rooms.size, players: [...rooms.values()].reduce((n, r) => n + r.players.size, 0) });
 });
 
+// Live count of open game tabs: main-menu presence sockets plus game sockets.
+app.get('/api/online', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ online: onlineCount() });
+});
+
 const server = http.createServer(app);
 
 if (DEV) {
@@ -82,6 +88,15 @@ if (DEV) {
 /** @type {Map<string, any>} */
 const rooms = new Map();
 const sockets = new Set();
+
+/**
+ * Players who have the game open right now: sockets on the main menu (the /presence
+ * channel, held while the landing page is shown) plus game sockets (lobby and match).
+ * The main menu polls /api/online to show this number.
+ */
+function onlineCount() {
+  return presenceWss.clients.size + sockets.size;
+}
 const MAX_MSG_PER_SEC = 140;
 // State-message speed caps. A small margin over the real top speed and a little
 // distance slack let a laggy client's prediction through without opening a speed cheat.
@@ -625,6 +640,34 @@ setInterval(tick, Math.round(1000 / GAME.tickRate));
 // ---------------------------------------------------------------------------
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 });
+// Presence sockets: the main menu holds one of these while the page is open, so the
+// server can count players who are on the menu and not in a room yet.
+const presenceWss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+presenceWss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+  ws.on('error', () => {});
+  ws.on('message', () => {});
+});
+
+// Drop sockets whose connection died without a close (silent network loss) so the
+// count does not keep ghosts.
+setInterval(() => {
+  for (const ws of [...presenceWss.clients, ...sockets]) {
+    if (ws.isAlive === false) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    try {
+      ws.ping();
+    } catch {
+      /* ignore */
+    }
+  }
+}, 30000);
 
 server.on('upgrade', (req, socket, head) => {
   let pathname = '';
@@ -633,12 +676,20 @@ server.on('upgrade', (req, socket, head) => {
   } catch {
     return;
   }
+  if (pathname === '/presence') {
+    presenceWss.handleUpgrade(req, socket, head, (ws) => presenceWss.emit('connection', ws));
+    return;
+  }
   if (pathname !== '/ws') return; // leave other upgrade requests alone (Vite HMR etc.)
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
 });
 
 wss.on('connection', (ws) => {
   sockets.add(ws);
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
   ws.meta = { room: null, playerId: null };
   ws.msgWindow = { start: nowMs(), count: 0 };
 

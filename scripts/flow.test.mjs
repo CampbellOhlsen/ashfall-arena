@@ -278,6 +278,60 @@ test('room leave: guest slot is freed and the host is told; host leave closes th
   }
 });
 
+test('online count: main-menu presence sockets plus game sockets are counted live', async () => {
+  const srv = await startServer();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const online = async () => {
+    const res = await fetch(`http://127.0.0.1:${srv.port}/api/online`);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    return (await res.json()).online;
+  };
+  const presence = () =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/presence`);
+      ws.on('open', () => resolve(ws));
+      ws.on('error', reject);
+    });
+  try {
+    assert.equal(await online(), 0, 'nobody connected yet');
+    // Two players with the game open on the main menu (presence sockets only).
+    const menu1 = await presence();
+    const menu2 = await presence();
+    await sleep(80);
+    assert.equal(await online(), 2);
+    // One of them joins a room: the menu socket closes and the game socket takes over.
+    menu2.close();
+    await sleep(120);
+    assert.equal(await online(), 1);
+    const host = await connect(srv.port, 'Host');
+    await sleep(80);
+    assert.equal(await online(), 2, 'menu player plus a player in a room');
+    // A game socket alone (menu closed, in the lobby) still counts once.
+    menu1.close();
+    await sleep(120);
+    assert.equal(await online(), 1);
+    // Closing the game socket drops the count to zero.
+    host.ws.close();
+    await sleep(120);
+    assert.equal(await online(), 0);
+  } finally {
+    srv.child.kill();
+  }
+});
+
+test('the main menu shows the live player count from the server', () => {
+  assert.match(html, /id="online-count"[^>]*>\s*<span id="online-text">Counting players/);
+  assert.match(mainJs, /fetch\('\/api\/online', \{ cache: 'no-store' \}\)/);
+  assert.match(mainJs, /\/presence`/);
+  assert.match(mainJs, /'1 playing now'/);
+  assert.match(mainJs, /`\$\{n\} playing now`/);
+  assert.match(mainJs, /No one is playing right now/);
+  assert.match(mainJs, /Can't count players right now/);
+  assert.match(mainJs, /if \(!joined\) refreshOnline\(\);/);
+  // The menu presence socket is handed over to the game socket on join.
+  assert.match(mainJs, /function startHello\(room\) \{[\s\S]*?stopPresence\(\);/);
+});
+
 test('a late join to a closed room is rejected and never enters', async () => {
   const srv = await startServer();
   try {

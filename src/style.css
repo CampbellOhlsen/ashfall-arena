@@ -440,6 +440,47 @@ input[type="text"]:focus {
   animation: fadeUp 0.7s 0.08s ease-out both;
 }
 
+/* Live player count at the top of the main menu card. */
+.online-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 5px 12px 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: rgba(149, 160, 177, 0.09);
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
+.online-count::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.online-count.live {
+  border-color: rgba(120, 216, 154, 0.32);
+  background: rgba(120, 216, 154, 0.09);
+  color: var(--green);
+}
+
+.online-count.live::before {
+  box-shadow: 0 0 8px currentColor;
+}
+
+.online-count.offline {
+  color: #ff9180;
+  border-color: rgba(255, 145, 128, 0.28);
+  background: rgba(255, 145, 128, 0.08);
+}
+
 /* Class cards show a full stat line and tagline, so let them wrap on narrow panels. */
 .class-card .w-stats,
 .class-card .w-tag {

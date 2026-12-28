@@ -236,11 +236,100 @@ async function copyInviteLink() {
   toast(ok ? `Invite link copied for room ${code}` : `Share this link: ${text}`, ok ? '' : 'error');
 }
 
+// ---------------------------------------------------------------------------
+// Live player count on the main menu
+// ---------------------------------------------------------------------------
+// While the menu is open the page holds a light WebSocket to /presence. The server
+// counts those sockets plus the game sockets of players in rooms (/api/online), so
+// the number is the real number of people who have the game open right now. If the
+// server cannot be reached the badge says so and the rest of the game keeps working.
+const PRESENCE_URL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/presence`;
+const ONLINE_POLL_MS = 3000;
+let presenceWs = null;
+let presenceRetry = 0;
+let onlineTimer = 0;
+
+function setOnlineText(text, tone = '') {
+  const el = $('online-count');
+  if (!el) return;
+  $('online-text').textContent = text;
+  el.className = 'online-count' + (tone ? ' ' + tone : '');
+}
+
+function onlineLabel(n) {
+  if (n === 1) return '1 playing now';
+  if (n > 1) return `${n} playing now`;
+  return 'No one is playing right now';
+}
+
+async function refreshOnline() {
+  try {
+    const res = await fetch('/api/online', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!data || !Number.isFinite(data.online)) throw new Error('bad payload');
+    setOnlineText(onlineLabel(data.online), data.online > 0 ? 'live' : 'idle');
+    return data.online;
+  } catch {
+    setOnlineText("Can't count players right now", 'offline');
+    return null;
+  }
+}
+
+function stopPresence() {
+  clearTimeout(presenceRetry);
+  clearInterval(onlineTimer);
+  onlineTimer = 0;
+  if (presenceWs) {
+    const old = presenceWs;
+    presenceWs = null;
+    try {
+      old.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function startPresence() {
+  stopPresence();
+  const open = () => {
+    let ws;
+    try {
+      ws = new WebSocket(PRESENCE_URL);
+    } catch {
+      setOnlineText("Can't count players right now", 'offline');
+      return;
+    }
+    presenceWs = ws;
+    ws.onopen = () => {
+      if (presenceWs === ws) refreshOnline();
+    };
+    ws.onerror = () => {};
+    ws.onclose = () => {
+      if (presenceWs !== ws) return;
+      presenceWs = null;
+      // The menu is still open but the presence link dropped: say so and keep trying.
+      setOnlineText("Can't count players right now", 'offline');
+      presenceRetry = setTimeout(() => {
+        if (!joined && !connecting) open();
+      }, ONLINE_POLL_MS);
+    };
+  };
+  open();
+  refreshOnline();
+  onlineTimer = setInterval(() => {
+    if (!joined) refreshOnline();
+  }, ONLINE_POLL_MS);
+}
+
 function startHello(room) {
   if (connecting) return;
   setConnecting(true);
   setLandingHint('');
   savePrefs();
+  // The game socket takes over from the menu presence socket, so the player stays counted once.
+  stopPresence();
   if (net) {
     const old = net;
     net = null;
@@ -275,6 +364,7 @@ function startHello(room) {
       net = null;
       game.setNet(null);
       client.close();
+      startPresence();
     } else {
       game.onError(msg);
     }
@@ -444,6 +534,7 @@ function leaveToTitle(notice = '', tellServer = false) {
   setLandingHint(notice || (invite ? `You were invited to room ${invite}. Pick a class and join.` : ''), notice ? 'ok' : '');
   if (notice) toast(notice);
   syncLoadoutUI();
+  startPresence();
 }
 
 /** QUIT TO MAIN MENU (confirmed): leave the round and room cleanly, back to the class picker. */
@@ -1149,6 +1240,7 @@ async function initGame() {
   $('loading').classList.add('hidden');
   // If someone opened a room link, show the invite immediately; otherwise the landing page.
   $('landing').classList.remove('hidden');
+  startPresence();
   requestAnimationFrame(updateNameplates);
 }
 
