@@ -6,35 +6,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { WebSocket } from 'ws';
-import { startServer, connect, openPresence, online, health, sleep } from './helpers.mjs';
+import { startServer, connect, openPresence, online, health, sleep, snap, playerIn, duel } from './helpers.mjs';
 import { CLASSES, classMaxHealth, classMaxStamina } from '../src/shared/config.js';
 
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
-
-function snap(c) {
-  for (let i = c.inbox.length - 1; i >= 0; i--) if (c.inbox[i].type === 'snapshot') return c.inbox[i].snapshot;
-  return null;
-}
-
-function playerIn(c, id) {
-  const s = snap(c);
-  return s ? s.players.find((p) => p.id === id) : null;
-}
-
-/** Start a two-player room and begin the round. */
-async function duel(port, hostCls = 'duelist', guestCls = 'raider') {
-  const host = await connect(port, 'Alpha', '', hostCls);
-  const hw = await host.next('welcome');
-  const guest = await connect(port, 'Bravo', hw.room, guestCls);
-  const gw = await guest.next('welcome');
-  host.send({ type: 'start' });
-  await host.next('roundStart');
-  await guest.next('roundStart');
-  await sleep(120);
-  return { host, guest, hostId: hw.you.id, guestId: gw.you.id, room: hw.room };
-}
 
 /** Read a player's server position from a fresh snapshot (clears the inbox first). */
 async function position(c, id) {
@@ -511,6 +488,26 @@ test('upgrade guard: a malformed or cross-site Origin is refused, another path i
     other.socket.destroy();
     await sleep(100);
     assert.equal(await online(srv.port), 0);
+  } finally {
+    srv.child.kill();
+  }
+});
+
+test('upgrade guard: a request target that cannot be parsed is ignored, not answered', async () => {
+  const srv = await startServer();
+  try {
+    // An absolute-form request target with a broken IPv6 literal: the URL parser throws,
+    // and the upgrade handler leaves the socket alone instead of crashing the server.
+    const bad = await rawUpgrade(srv.port, 'http://[bad', {});
+    assert.equal(bad.data, '', 'no HTTP answer is written');
+    assert.equal(bad.closed, false, 'the socket is left to the HTTP server');
+    bad.socket.destroy();
+    await sleep(80);
+    assert.equal(await online(srv.port), 0);
+    // The server is still healthy and still upgrades a normal request.
+    const ok = await rawUpgrade(srv.port, '/ws', {});
+    assert.equal(ok.status, '101');
+    ok.socket.destroy();
   } finally {
     srv.child.kill();
   }

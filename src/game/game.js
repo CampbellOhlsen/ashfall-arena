@@ -110,8 +110,6 @@ export class Game {
     this._ignoreUnlock = false;
     this.touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     this.pointer = { x: 0, y: 0, seen: false, lastMoveAt: -1e9 };
-    this.crosshairEl = null;
-    this._crosshairKey = '';
     this.lastStateAt = 0;
     this.lastHudAt = 0;
     this.lastStatsAt = 0;
@@ -572,6 +570,16 @@ export class Game {
     this.views.delete(id);
   }
 
+  /** Clear local knockback, guard and camera kick, so a respawn or a new round starts still. */
+  _resetLocalMotion(st) {
+    st.blocking = false;
+    st.knockX = 0;
+    st.knockZ = 0;
+    st.knockUntil = 0;
+    st.kickPitch = 0;
+    st.kickRoll = 0;
+  }
+
   _teleportLocal(p, view, respawnEffect = false) {
     const st = this.local;
     st.x = p.x;
@@ -580,12 +588,7 @@ export class Game {
     st.camYaw = p.rot;
     st.vx = 0;
     st.vz = 0;
-    st.blocking = false;
-    st.knockX = 0;
-    st.knockZ = 0;
-    st.knockUntil = 0;
-    st.kickPitch = 0;
-    st.kickRoll = 0;
+    this._resetLocalMotion(st);
     st.hp = p.hp;
     st.stamina = p.st;
     st.alive = p.alive;
@@ -706,13 +709,8 @@ export class Game {
     const st = this.local;
     st.vx = 0;
     st.vz = 0;
-    st.blocking = false;
     st.respawnIn = 0;
-    st.knockX = 0;
-    st.knockZ = 0;
-    st.knockUntil = 0;
-    st.kickPitch = 0;
-    st.kickRoll = 0;
+    this._resetLocalMotion(st);
     this.particles.dust(0, 1.0, 0, 6);
     this.ui.roundStart?.();
   }
@@ -1073,11 +1071,7 @@ export class Game {
     this.local.dodging = false;
     this.local.dodgeActiveUntil = 0;
     this.local.dodgeReadyAt = 0;
-    this.local.knockX = 0;
-    this.local.knockZ = 0;
-    this.local.knockUntil = 0;
-    this.local.kickPitch = 0;
-    this.local.kickRoll = 0;
+    this._resetLocalMotion(this.local);
     this.forceRespawn = false;
     this.localAttackInfo = null;
     this.serverOffsetInit = false;
@@ -1404,7 +1398,6 @@ export class Game {
     // Render.
     this.renderer.info.reset();
     this.camera.updateMatrixWorld(true);
-    this._updateCrosshair();
     this.arena.csm.update();
     this.post.render(dt);
     this.stats.calls = this.renderer.info.render.calls;

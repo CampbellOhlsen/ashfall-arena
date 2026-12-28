@@ -224,11 +224,11 @@ function buildFallback({ cls, weapon, weaponMats, color, lite }) {
  * Build one fighter rig. `cls` and `weapon` follow shared/config.js.
  * Returns an object consumed by CharacterAnimator and PlayerView.
  */
-export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false, fallbackOnly = false }) {
+export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false }) {
   const classId = CLASSES[cls] ? cls : 'duelist';
   const modelName = CLASS_MODEL[classId] || CLASS_MODEL.duelist;
   const weaponId = weapon || getClass(classId).weapon;
-  const template = fallbackOnly ? null : templateCache.get(modelName);
+  const template = templateCache.get(modelName);
 
   if (!template) {
     // buildFallback creates its own weapon mesh; do not build a second one here.
@@ -358,7 +358,6 @@ export function buildFighter({ cls, weapon, color, csm, weaponMats, lite = false
     modelScale: fit.scale,
     cls: classId,
     weapon: weaponId,
-    fallback: false,
   });
 }
 
@@ -369,9 +368,7 @@ function cleanClips(template) {
     const c = clip.clone();
     c.tracks = c.tracks.filter((t) => {
       const tn = t.name.split('.')[0];
-      if (tn === 'root' && t.name.endsWith('.position')) return false;
-      if (tn.endsWith('_Body') || tn.includes('Mannequin_')) return false;
-      return true;
+      return !(tn === 'root' && t.name.endsWith('.position'));
     });
     return c;
   });
@@ -446,11 +443,9 @@ function makeRig(base) {
     restQuat: base.restQuat || {},
     restDir: base.restDir || {},
     cls: base.cls,
-    armor: base.cls, // kept as an alias for older call sites
     weaponId: base.weapon,
     clips: base.clips,
     mixer: base.mixer,
-    fallback: !!base.fallback,
     fallbackArms: base.fallbackArms || null,
     // Roll rig: pivot at body centre, holder scaled to fit, plus the fit scale.
     rollPivot: base.rollPivot || null,
@@ -459,11 +454,6 @@ function makeRig(base) {
     modelScale: base.modelScale || 1,
     setFlash(v) {
       flashRig(base.mats, v);
-    },
-    setFace() {},
-    setSkeletonVisible(visible) {
-      // Used by older code paths; the model itself is toggled with group.visible.
-      rig.group.visible = visible;
     },
     dispose() {
       disposeRig(rig, base);

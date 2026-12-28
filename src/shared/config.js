@@ -18,12 +18,9 @@ export const GAME = {
   blockStaminaRegen: 2.5,
   baseStaminaRegen: 17,
   staminaRegenDelayMs: 750,
-  maxStamina: 100,
-  maxHealth: 100,
   heavyDamageMult: 1.5,
   heavyStaminaMult: 1.55,
   hitReactMs: 420,
-  activeRagdollMs: 560,
   walkSpeed: 2.1,
   runSpeed: 5.2,
   blockMoveMult: 0.48,
@@ -411,9 +408,16 @@ export function resolvePlayerCollisions(x, z, radius = ARENA.playerRadius, out =
     const d2 = dx * dx + dz * dz;
     const minD = p.r + radius - 0.08;
     if (d2 < minD * minD) {
-      const d = Math.sqrt(d2) || 0.0001;
-      px = p.x + (dx / d) * minD;
-      pz = p.z + (dz / d) * minD;
+      const d = Math.sqrt(d2);
+      // Exactly on the pillar centre: push out along +X, because there is no radial
+      // direction to follow.
+      if (d < 1e-6) {
+        px = p.x + minD;
+        pz = p.z;
+      } else {
+        px = p.x + (dx / d) * minD;
+        pz = p.z + (dz / d) * minD;
+      }
     }
   }
   // Clamp to the arena edge (ARENA.radius - 0.4) without a temporary object.
@@ -542,22 +546,33 @@ function sweepSegmentSphere(ax, ay, az, bx, by, bz, cx, cy, cz, radius) {
   return -1;
 }
 
+/**
+ * True when a hit in `zone` at contact `t` wins over the best hit so far: head beats
+ * torso beats limb, and within one zone the earlier contact wins. `bestZone` is null
+ * while no hit has been found. The server's three-sweep pick and the sweep itself use
+ * this one rule.
+ */
+export function hitBeats(zone, t, bestZone, bestT) {
+  if (bestZone === null) return true;
+  const dz = (ZONE_PRIORITY[zone] || 0) - (ZONE_PRIORITY[bestZone] || 0);
+  return dz > 0 || (dz === 0 && t < bestT);
+}
+
 // Swept ray (previous tip to current tip) against all hitboxes.
-// Returns the best zone hit (head over torso over limb, then the earlier contact) as a
-// copy of that hitbox with `t`, or null. Scalar selection: no result array, no sort.
+// Returns the best zone hit as a copy of that hitbox with `t`, or null. Scalar
+// selection: no result array, no sort.
 export function sweepAgainstHitboxes(ax, ay, az, bx, by, bz, hitboxes, tipRadius = 0.12) {
   let best = null;
   let bestT = 0;
-  let bestRank = 0;
+  let bestZone = null;
   for (let i = 0; i < hitboxes.length; i++) {
     const hb = hitboxes[i];
     const t = sweepSegmentSphere(ax, ay, az, bx, by, bz, hb.x, hb.y, hb.z, hb.radius + tipRadius);
     if (t < 0) continue;
-    const rank = ZONE_PRIORITY[hb.zone] || 0;
-    if (best === null || rank > bestRank || (rank === bestRank && t < bestT)) {
+    if (hitBeats(hb.zone, t, bestZone, bestT)) {
       best = hb;
       bestT = t;
-      bestRank = rank;
+      bestZone = hb.zone;
     }
   }
   return best === null ? null : { ...best, t: bestT };
@@ -569,6 +584,15 @@ export function zoneLabel(zone, part) {
   if (part === 'armL' || part === 'armR') return 'ARM';
   if (part === 'legL' || part === 'legR') return 'LEG';
   return 'LIMB';
+}
+
+/** Seeded random generator: returns a function that yields numbers in [0, 1). */
+export function seededRandom(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
 }
 
 export function makeRoomCode() {

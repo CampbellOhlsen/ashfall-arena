@@ -40,7 +40,6 @@ function pillarBlocks(cx, cy, cz, tx, ty, tz, p, baseY) {
 
 export class OcclusionCuller {
   constructor() {
-    this.occludedCount = 0;
     this._pillars = PILLARS.map((p) => ({ ...p, baseY: baseGround(p.x, p.z) }));
   }
 
@@ -51,10 +50,6 @@ export class OcclusionCuller {
       if (pillarBlocks(cx, cy, cz, px, py, pz, p, p.baseY)) return true;
     }
     return false;
-  }
-
-  isPointOccluded(cam, px, py, pz) {
-    return this._blocked(cam.x, cam.y, cam.z, px, py, pz);
   }
 
   /**

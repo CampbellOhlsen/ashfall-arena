@@ -4,8 +4,9 @@
 // A missing model is not fatal: the game falls back to a simple stand-in fighter.
 //
 // Source: https://vinish.dev/free-3d-models/knights (files served from
-// https://vinish-models.pages.dev/knights/). Each file is checked by exact byte size
-// and SHA-256. The old KayKit files are removed so the build only ships the knights.
+// https://vinish-models.pages.dev/knights/). A file already on disk is accepted when
+// its byte size matches; each download is checked by exact byte size and SHA-256. The
+// old KayKit files are removed so the build only ships the knights.
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';

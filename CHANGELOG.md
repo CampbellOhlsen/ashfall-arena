@@ -4,6 +4,86 @@ All notable changes to Ashfall Arena. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions use
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.3] — 2026-12-28
+
+Fourth quality pass. No balance, hitbox, damage, timing or class value changed; the
+anti-cheat rules are kept, with one degenerate position case in shared rules fixed.
+
+### Host handover, tested for the cases the third pass left
+- **Second handover in a row**: when the host role has already moved once and the new
+  host drops too, the next client takes the bodies over again. No client code change
+  was needed; a server test chains three dropped hosts through four players, and a
+  browser run (host A drops, silent host B drops, the browser becomes host) shows the
+  browser taking over a body that was still falling (y 1.00 → 0.59 → floor) and
+  relaying 12 poses to an observer.
+- **Host leaves during a hit**: the kill message still names the old host as the
+  ragdoll authority, so the victim starts the body as `remote`; the next snapshot
+  shows the new `hostId` and the victim takes the body over. A server test drops the
+  host right after the killing blow, and a browser run where the host dropped with
+  no pose relayed shows the new host building the body from the captured pose
+  (`gotPose` false, y 0.90) and relaying 14 poses to an observer.
+- **Body still falling when the host changes**: covered by both browser runs above and
+  by the third-pass test.
+
+### Shared rules
+- `hitBeats(zone, t, bestZone, bestT)` is exported from `src/shared/config.js`: the
+  sweep and the server's three-sweep pick now share one zone-priority rule (head >
+  torso > limb, then the earlier contact) instead of two copies.
+- `resolvePlayerCollisions`: a position exactly on a pillar centre is now pushed out
+  along +X. Before, the zero-length radial vector divided by a 0.0001 guard and left
+  the position inside the pillar. Through normal play and state messages this case
+  cannot be reached (the allowance bucket and the per-step push-out keep a player at
+  least a full push away from the centre), but the shared helper is now safe for any
+  caller.
+- `seededRandom(seed)` in config.js replaces seven hand-written copies of the same
+  generator in `textures.js` and `arenaBuilder.js` (same numbers, same art).
+
+### The sweep in the browser
+- `scripts/sweep-reference.mjs` holds the old collect-and-sort sweep and
+  `compareSweeps(cfg, rounds)`, used by `scripts/sweep.test.mjs` and runnable in a
+  page. In Chrome 158, against the production build's `config.js` loaded as a module:
+  24000 swept segments, 1204 hits, **0 mismatches**, 23 ms. Live hits in the browser
+  runs above also match the old rule (raider heavy head hit: zone `head`, 98 damage,
+  second one kills the 100-health duelist).
+
+### Dead code and cleanup
+- Removed unused exports and fields: `GAME.maxStamina`, `GAME.maxHealth`,
+  `GAME.activeRagdollMs`; `rig.armor`, `rig.fallback`, `setFace()`,
+  `setSkeletonVisible()`, the `fallbackOnly` option; `ragdollPose()` in playerView and
+  physics/world; `rec.byKey`; `this.arena` in PhysicsWorld; `OcclusionCuller.occludedCount`
+  and `isPointOccluded()`; `DecalSystem.count`; `audio.musicNode`; `userData.graph`;
+  the animator's `posing` getter; `cameraView.cinematicFocus`.
+- Removed the per-frame `_updateCrosshair()` call (the reticle is already centred in
+  CSS), the stale `*_Body`/`Mannequin_` clip filter in `models.js`, and the per-frame
+  `parent:` fields in the ragdoll layout.
+- Server: the spawn-scoring loop is one helper (`nearestPlayerDist`) used by
+  `chooseSpawn` and `startRound`; `ROOM_FULL` uses `GAME.maxPlayers`; removed a
+  write-only `p.seq`, a dead `blocking` speed-cap line, a redundant progress test, a
+  duplicate spawn copy in `handleHello`, and duplicate `clearActions` fields in
+  `respawnPlayer`/`endRound`.
+- Client: one `_resetLocalMotion()` helper for the three local motion resets; one
+  `makeDecalMaterial()` helper in `decals.js`; `main.js` imports the shared `clamp`
+  and builds one `WS_BASE`; `reticle` fields removed with the call.
+- Test helpers `snap`, `playerIn` and `duel` moved to `scripts/helpers.mjs`.
+- The occlusion perf test now actually checks the cull result: its camera saw nothing
+  hidden before (`hidden >= 0` passed on zero); the camera now sits outside the pillar
+  ring and the test asserts hidden and visible samples.
+- Docs and comments: `CREDITS.md` and `flow.test.mjs` state the real 18-bone skeleton;
+  `fetch-models.mjs` says a file already on disk is checked by size; the texture
+  comment matches the four gouges the loop draws; trailing blank lines removed.
+
+### Tests
+- `scripts/match.test.mjs`: chained handover (three hosts in a row) and host drop
+  right after the killing blow.
+- `scripts/sweep.test.mjs`: shared-rule checks for `hitBeats`, `hiltAt`/`tipAt`
+  (hilt behind tip for every weapon, straight spear shaft, clamped progress),
+  `zoneLabel`, `smoothstep`, `clamp`, `forwardOf`/`rightOf`, `resolvePlayerCollisions`
+  (out object and pillar centre), `seededRandom`.
+- `scripts/hardening.test.mjs`: an upgrade request target that cannot be parsed is
+  ignored, not answered.
+- Coverage: server.js 97.00 % lines / 86.18 % branches / 97.44 % funcs, config.js
+  100.00 % lines, all files 97.71 / 88.35 / 97.06 (was 95.60 / 86.47 / 94.23).
+
 ## [1.1.2] — 2026-12-28
 
 Third quality pass. No balance, hitbox, damage, timing or class value changed; the

@@ -79,7 +79,7 @@ test('the four fighters use the vinish.dev knights (CC BY 4.0) and keep the shar
   assert.ok(!/'(Rogue|Barbarian|Rogue_Hooded|Knight|Rig_Medium_[A-Za-z]+)\.glb':\s*\{/.test(fetchJs), 'no KayKit files are fetched');
   assert.ok(/vinish\.dev/.test(fetchJs) && /CC BY 4\.0/.test(fetchJs), 'the download script names the source and licence');
   assert.ok(/vinish\.dev/.test(credits), 'CREDITS.md credits vinish.dev');
-  // Bone map + ragdoll bones come from the same 17-bone skeleton for every knight.
+  // Bone map + ragdoll bones come from the same 18-bone skeleton for every knight.
   for (const bone of ['Hips', 'Spine', 'Chest', 'Head', 'UpperArm_L', 'LowerArm_R', 'Hand_R', 'UpperLeg_L', 'Foot_L']) {
     assert.ok(modelsJs.includes(`'${bone}'`), `models.js maps ${bone}`);
   }

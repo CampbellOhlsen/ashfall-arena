@@ -159,6 +159,5 @@ export function buildRuneMaterial({
     side: THREE.DoubleSide,
     toneMapped: false,
   });
-  material.userData.graph = { outColor, outAlpha };
   return material;
 }

@@ -1,6 +1,6 @@
 // Procedural PBR textures. Everything is generated at load time, so the game needs no image files.
 import * as THREE from 'three';
-import { smoothstep } from '../shared/config.js';
+import { seededRandom, smoothstep } from '../shared/config.js';
 
 function makeCanvas(w, h = w) {
   const c = document.createElement('canvas');
@@ -365,11 +365,7 @@ function makeRuneTexture() {
   ctx.clearRect(0, 0, size, size);
   const cx = size / 2;
   const cy = size / 2;
-  let seed = 1234567;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
+  const rand = seededRandom(1234567);
   ctx.strokeStyle = '#ffffff';
   ctx.fillStyle = '#ffffff';
   ctx.lineCap = 'round';
@@ -473,11 +469,7 @@ function makeSplatTexture() {
   const size = 256;
   const c = makeCanvas(size);
   const ctx = c.getContext('2d');
-  let seed = 4242;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
+  const rand = seededRandom(4242);
   const cx = size / 2;
   const cy = size / 2;
   // Main irregular pool.
@@ -528,13 +520,9 @@ function makeScratchTexture() {
   const size = 256;
   const c = makeCanvas(size);
   const ctx = c.getContext('2d');
-  let seed = 8821;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
+  const rand = seededRandom(8821);
   ctx.lineCap = 'round';
-  // Three long weapon gouges running across the decal.
+  // Four long weapon gouges running across the decal.
   for (let i = 0; i < 4; i++) {
     const y0 = size * (0.3 + i * 0.12 + (rand() - 0.5) * 0.06);
     const x0 = size * (0.06 + rand() * 0.12);
@@ -575,11 +563,7 @@ function makeImpactTexture() {
   const size = 256;
   const c = makeCanvas(size);
   const ctx = c.getContext('2d');
-  let seed = 1917;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
+  const rand = seededRandom(1917);
   const cx = size / 2;
   const cy = size / 2;
   // Sooty core.
@@ -643,4 +627,3 @@ export async function buildTextureLibrary(renderer) {
   lib.decals = makeDecalTextures();
   return lib;
 }
-

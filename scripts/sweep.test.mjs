@@ -4,82 +4,32 @@
 // must hold for hand-built hitboxes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WEAPONS, makeHitboxes, sweepAgainstHitboxes, tipAt } from '../src/shared/config.js';
-
-/** Reference version: every hit is copied into a list, then sorted. */
-function referenceSweep(ax, ay, az, bx, by, bz, boxes, tipRadius = 0.12) {
-  const seg = (cx, cy, cz, r) => {
-    const dx = bx - ax;
-    const dy = by - ay;
-    const dz = bz - az;
-    const fx = ax - cx;
-    const fy = ay - cy;
-    const fz = az - cz;
-    const A = dx * dx + dy * dy + dz * dz;
-    const C = fx * fx + fy * fy + fz * fz - r * r;
-    if (A < 1e-10) return C <= 0 ? 0 : -1;
-    const B = 2 * (fx * dx + fy * dy + fz * dz);
-    const disc = B * B - 4 * A * C;
-    if (disc < 0) return -1;
-    const sq = Math.sqrt(disc);
-    const t1 = (-B - sq) / (2 * A);
-    const t2 = (-B + sq) / (2 * A);
-    if (t1 >= 0 && t1 <= 1) return t1;
-    if (t2 >= 0 && t2 <= 1) return 0;
-    if (t1 < 0 && t2 > 1) return 0;
-    return -1;
-  };
-  const found = [];
-  for (const hb of boxes) {
-    const t = seg(hb.x, hb.y, hb.z, hb.radius + tipRadius);
-    if (t >= 0) found.push({ ...hb, t });
-  }
-  if (!found.length) return null;
-  const priority = { head: 3, torso: 2, limb: 1 };
-  found.sort((a, b) => (priority[b.zone] - priority[a.zone]) || (a.t - b.t));
-  return found[0];
-}
+import {
+  WEAPONS,
+  makeHitboxes,
+  sweepAgainstHitboxes,
+  tipAt,
+  hiltAt,
+  zoneLabel,
+  hitBeats,
+  smoothstep,
+  clamp,
+  forwardOf,
+  rightOf,
+  resolvePlayerCollisions,
+  seededRandom,
+  PILLARS,
+  ARENA,
+} from '../src/shared/config.js';
+import { compareSweeps } from './sweep-reference.mjs';
 
 test('sweep: the scalar version matches the collect-and-sort version in every case', () => {
-  // Deterministic pseudo-random generator so a failure can be repeated.
-  let seed = 0x5eed1234;
-  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
-  const ids = Object.keys(WEAPONS);
-  let compared = 0;
-  let hits = 0;
-  for (let i = 0; i < 6000; i++) {
-    const w = WEAPONS[ids[i % ids.length]];
-    const tx = (rnd() - 0.5) * 5;
-    const tz = (rnd() - 0.5) * 5;
-    const boxes = makeHitboxes(tx, tz, rnd() * Math.PI * 2);
-    const px = tx + (rnd() - 0.5) * 4;
-    const pz = tz + (rnd() - 0.5) * 4;
-    const rot = Math.atan2(tx - px, tz - pz) + (rnd() - 0.5);
-    const aim = rnd() * 2 - 1;
-    const heavy = rnd() < 0.5;
-    // Four segment shapes: a forward swing, a backward cut, and two sweeps across.
-    const p0 = rnd() * 0.4;
-    const p1 = p0 + 0.05 + rnd() * 0.08;
-    const a = tipAt(px, pz, rot, aim, w.id, p0, heavy);
-    const b = tipAt(px, pz, rot, aim, w.id, p1, heavy);
-    const c = tipAt(px, pz, rot, aim + 0.4, w.id, p0, heavy);
-    const d = tipAt(px, pz, rot, aim - 0.4, w.id, p1, heavy);
-    for (const [s, e] of [[a, b], [b, a], [a, c], [d, b]]) {
-      const want = referenceSweep(s.x, s.y, s.z, e.x, e.y, e.z, boxes, w.tipRadius);
-      const got = sweepAgainstHitboxes(s.x, s.y, s.z, e.x, e.y, e.z, boxes, w.tipRadius);
-      compared++;
-      if (want === null) {
-        assert.equal(got, null);
-        continue;
-      }
-      hits++;
-      assert.ok(got, 'a hit was found by the reference');
-      assert.deepEqual(got, want);
-      assert.deepEqual(Object.keys(got), Object.keys(want), 'same fields in the same order');
-    }
-  }
+  // Deterministic seed; the same comparison runs again in a real browser (see README).
+  const res = compareSweeps({ WEAPONS, hitboxesAt: makeHitboxes, tipAt, sweepAgainstHitboxes }, 6000);
+  assert.equal(res.mismatches, 0, `first mismatch: ${JSON.stringify(res.firstMismatch)}`);
+  assert.equal(res.compared, 24000, '6000 rounds x four segment shapes');
   // The sample must actually exercise hits, not just misses.
-  assert.ok(hits > compared * 0.03, `only ${hits} of ${compared} test sweeps connected`);
+  assert.ok(res.hits > res.compared * 0.03, `only ${res.hits} of ${res.compared} test sweeps connected`);
 });
 
 // The real hitbox list from the game, as a sanity check that the layout is usable.
@@ -139,4 +89,125 @@ test('sweep: zone priority is head, then torso, then limb; within one zone the f
   const copy = sweepAgainstHitboxes(0, 1.3, 2.0, 0, 1.3, -0.2, [a], 0.1);
   assert.notEqual(copy, a);
   assert.equal('t' in a, false, 'the input hitbox is not modified');
+});
+
+test('sweep: the reference sweep and the real sweep agree in the browser too', () => {
+  // The browser check in README > Tests loads scripts/sweep-reference.mjs and
+  // src/shared/config.js as modules and calls compareSweeps() in the page; this test
+  // only keeps that entry point working from Node.
+  const res = compareSweeps({ WEAPONS, hitboxesAt: makeHitboxes, tipAt, sweepAgainstHitboxes }, 200);
+  assert.equal(res.mismatches, 0);
+  assert.equal(res.compared, 800);
+});
+
+test('hitBeats: head beats torso beats limb, then the earlier contact; no hit never wins', () => {
+  assert.equal(hitBeats('torso', 0.5, null, 0), true, 'the first hit always wins');
+  assert.equal(hitBeats('limb', 0.1, 'torso', 0.9), false, 'a limb never beats a torso, even earlier');
+  assert.equal(hitBeats('head', 0.9, 'torso', 0.1), true, 'a head beats an earlier torso');
+  assert.equal(hitBeats('head', 0.9, 'head', 0.2), false, 'same zone: the later contact loses');
+  assert.equal(hitBeats('head', 0.2, 'head', 0.9), true, 'same zone: the earlier contact wins');
+  assert.equal(hitBeats('torso', 0.3, 'limb', 0.1), true);
+  assert.equal(hitBeats('torso', 0.3, 'torso', 0.3), false, 'an exact tie keeps the earlier pick');
+  assert.equal(hitBeats('unknown', 0.1, 'limb', 0.5), false, 'an unknown zone ranks below limb');
+});
+
+test('hilt and tip: the hilt stays behind the tip for every weapon, and the spear thrust is straight', () => {
+  for (const id of Object.keys(WEAPONS)) {
+    for (let i = 0; i <= 10; i++) {
+      const p = i / 10;
+      for (const heavy of [false, true]) {
+        const tip = tipAt(0, 0, 0.4, 0.2, id, p, heavy);
+        const hilt = hiltAt(0, 0, 0.4, 0.2, id, p, heavy);
+        const dTip = Math.hypot(tip.x, tip.z);
+        const dHilt = Math.hypot(hilt.x, hilt.z);
+        assert.ok(dHilt < dTip, `${id} p=${p} heavy=${heavy}: hilt (${dHilt.toFixed(2)}) must be nearer than tip (${dTip.toFixed(2)})`);
+        assert.ok(Number.isFinite(tip.y) && Number.isFinite(hilt.y));
+      }
+    }
+  }
+  // A spear thrust keeps the same radius and lateral offset for hilt and tip: a straight shaft.
+  const tip = tipAt(1, 2, 0.3, 0, 'spear', 0.5, false);
+  const hilt = hiltAt(1, 2, 0.3, 0, 'spear', 0.5, false);
+  const w = WEAPONS.spear;
+  const along = (pt) => (pt.x - 1) * Math.sin(0.3) + (pt.z - 2) * Math.cos(0.3);
+  assert.ok(Math.abs(along(tip) - w.range) < 1e-9, 'tip sits at weapon range');
+  assert.ok(Math.abs(along(hilt) - 0.5) < 1e-9, 'hilt sits half a metre out');
+  // Aim raises and lowers both ends by the same amount.
+  const highTip = tipAt(1, 2, 0.3, 1, 'spear', 0.5, false);
+  const lowTip = tipAt(1, 2, 0.3, -1, 'spear', 0.5, false);
+  assert.ok(highTip.y > tip.y && tip.y > lowTip.y);
+  // Out-of-range progress is clamped, not extrapolated.
+  assert.deepEqual(tipAt(0, 0, 0, 0, 'sword', -3, false), tipAt(0, 0, 0, 0, 'sword', 0, false));
+  assert.deepEqual(tipAt(0, 0, 0, 0, 'sword', 7, false), tipAt(0, 0, 0, 0, 'sword', 1, false));
+});
+
+test('zoneLabel: head, body, arm, leg and the limb fallback', () => {
+  assert.equal(zoneLabel('head', null), 'HEAD');
+  assert.equal(zoneLabel('torso', null), 'BODY');
+  assert.equal(zoneLabel('limb', 'armL'), 'ARM');
+  assert.equal(zoneLabel('limb', 'armR'), 'ARM');
+  assert.equal(zoneLabel('limb', 'legL'), 'LEG');
+  assert.equal(zoneLabel('limb', 'legR'), 'LEG');
+  assert.equal(zoneLabel('limb', null), 'LIMB');
+  assert.equal(zoneLabel('limb', 'tail'), 'LIMB');
+});
+
+test('movement helpers: smoothstep, clamp, forward/right and pillar collision, with and without an out object', () => {
+  assert.equal(smoothstep(0, 1, -1), 0);
+  assert.equal(smoothstep(0, 1, 2), 1);
+  assert.ok(Math.abs(smoothstep(0, 1, 0.5) - 0.5) < 1e-12);
+  assert.ok(smoothstep(0, 10, 2) < smoothstep(0, 10, 8), 'smoothstep is monotonic');
+  assert.equal(clamp(5, 0, 3), 3);
+  assert.equal(clamp(-5, 0, 3), 0);
+  assert.equal(clamp(2, 0, 3), 2);
+
+  // forwardOf / rightOf: same numbers with an out object, and the out object is reused.
+  const out = { x: 0, z: 0 };
+  const f = forwardOf(0.7, out);
+  assert.equal(f, out, 'the out object is filled and returned');
+  assert.ok(Math.abs(out.x - Math.sin(0.7)) < 1e-12 && Math.abs(out.z - Math.cos(0.7)) < 1e-12);
+  const f2 = forwardOf(0.7);
+  assert.ok(Math.abs(f2.x - out.x) < 1e-12 && Math.abs(f2.z - out.z) < 1e-12);
+  const r = rightOf(0.7, out);
+  assert.equal(r, out);
+  assert.ok(Math.abs(out.x - Math.cos(0.7)) < 1e-12 && Math.abs(out.z + Math.sin(0.7)) < 1e-12);
+  const r2 = rightOf(0.7);
+  assert.ok(Math.abs(r2.x - Math.cos(0.7)) < 1e-12 && Math.abs(r2.z + Math.sin(0.7)) < 1e-12);
+  // Forward and right are perpendicular unit vectors.
+  assert.ok(Math.abs(f2.x * r2.x + f2.z * r2.z) < 1e-12);
+  assert.ok(Math.abs(Math.hypot(f2.x, f2.z) - 1) < 1e-12);
+
+  // resolvePlayerCollisions: open floor stays put, a pillar pushes the player out, and
+  // the arena edge pulls the player in. Both the out-object and the plain result agree.
+  const free = resolvePlayerCollisions(0, 0, ARENA.playerRadius);
+  assert.ok(Math.hypot(free.x, free.z) < 1e-9, 'the arena centre is free');
+  const edge = resolvePlayerCollisions(100, 0, ARENA.playerRadius);
+  assert.ok(Math.abs(Math.hypot(edge.x, edge.z) - (ARENA.radius - 0.4)) < 1e-6, 'pushed inside the arena edge');
+  const pillar = PILLARS[0];
+  const inside = resolvePlayerCollisions(pillar.x + 0.05, pillar.z, ARENA.playerRadius, out);
+  assert.equal(inside, out, 'the out object is filled and returned');
+  const d = Math.hypot(out.x - pillar.x, out.z - pillar.z);
+  assert.ok(d >= pillar.r + ARENA.playerRadius - 0.08 - 1e-6, 'pushed out of the pillar');
+  assert.ok(Math.hypot(out.x - pillar.x, out.z - pillar.z) <= pillar.r + ARENA.playerRadius, 'not pushed past the pillar surface');
+  const insidePlain = resolvePlayerCollisions(pillar.x + 0.05, pillar.z, ARENA.playerRadius);
+  assert.ok(Math.abs(insidePlain.x - out.x) < 1e-12 && Math.abs(insidePlain.z - out.z) < 1e-12);
+  // A position exactly on a pillar centre is pushed out along +X, not left inside.
+  const centre = resolvePlayerCollisions(pillar.x, pillar.z, ARENA.playerRadius);
+  assert.ok(Number.isFinite(centre.x) && Number.isFinite(centre.z));
+  assert.ok(Math.abs(centre.z - pillar.z) < 1e-12);
+  assert.ok(Math.abs(centre.x - (pillar.x + pillar.r + ARENA.playerRadius - 0.08)) < 1e-9, 'centre is pushed out to the pillar surface');
+});
+
+test('seededRandom: the same seed gives the same sequence, in [0, 1), different seeds differ', () => {
+  const a = seededRandom(4242);
+  const b = seededRandom(4242);
+  const c = seededRandom(4243);
+  const seqA = [];
+  for (let i = 0; i < 20; i++) {
+    seqA.push(a());
+    assert.equal(b(), seqA[i], 'same seed, same numbers');
+    assert.ok(seqA[i] >= 0 && seqA[i] < 1, 'in [0, 1)');
+  }
+  assert.notEqual(c(), seqA[0], 'a different seed gives a different stream');
+  assert.ok(new Set(seqA).size > 15, 'the stream does not repeat quickly');
 });

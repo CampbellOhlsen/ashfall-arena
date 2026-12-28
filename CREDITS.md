@@ -3,9 +3,9 @@
 ## Fighter models
 
 Each of the four fighter classes has its own rigged 3D knight model from the free
-**Knights** pack by vinish.dev. All four share one 17-bone humanoid skeleton (Hips,
-Spine, Chest, Neck, Head, arms, hands, legs, feet) and each file carries its own Idle,
-Walk and Run clips. No model is AI-made and no model is a rip. The pack is CC BY 4.0,
+**Knights** pack by vinish.dev. All four share one 18-bone humanoid skeleton (root,
+hips, spine, chest, neck, head, arms, hands, legs, feet) and each file carries its own
+Idle, Walk and Run clips. No model is AI-made and no model is a rip. The pack is CC BY 4.0,
 so the credit lines below are required and are also shown on the game's start screen.
 
 | Class | Model file | Model | Author | Licence |

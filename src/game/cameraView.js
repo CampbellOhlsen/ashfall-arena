@@ -71,18 +71,6 @@ export const cameraViewMethods = {
     return _camSafe;
   },
 
-  // The reticle sits on the camera's centre aim point: a fixed 50% / 50% of the screen.
-  // The camera looks along the character's forward direction, and the attack aim is
-  // computed from that same centre ray, so reticle, facing and hit height always agree.
-  _updateCrosshair() {
-    if (this._crosshairKey === 'center') return;
-    const el = this.crosshairEl || (this.crosshairEl = document.getElementById('crosshair'));
-    if (!el) return;
-    this._crosshairKey = 'center';
-    el.style.left = '50%';
-    el.style.top = '50%';
-  },
-
   /**
    * Attack height (aim) taken from the screen-centre aim ray: where the camera's centre
    * ray crosses the weapon-reach plane in front of the fighter. The same value drives
@@ -152,7 +140,6 @@ export const cameraViewMethods = {
     cam.position.set(Math.sin(ang) * rad, 5.6 + Math.sin(t * 0.12) * 0.6, Math.cos(ang) * rad);
     cam.lookAt(0, 1.9, 0);
     setFov(cam, 55);
-    this.cinematicFocus = 15;
     camInfo.focus = 15;
     camInfo.cinematic = false;
     return camInfo;

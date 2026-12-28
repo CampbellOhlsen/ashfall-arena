@@ -1,4 +1,3 @@
-
 // Music and sound effects for Ashfall Arena.
 // Every clip is a real CC0 recording (see CREDITS.md), fetched at build time into
 // public/audio. Browsers block autoplay, so unlock() runs inside the first click,
@@ -44,7 +43,6 @@ class AudioManager {
     this.failed = [];
     this.unlocked = false;
     this.musicStarted = false;
-    this.musicNode = null;
     this._lastPick = {};
     this._avail = {};
     this.muted = false;
@@ -140,7 +138,6 @@ class AudioManager {
     src.connect(fade);
     fade.connect(this.musicBus);
     src.start(now);
-    this.musicNode = src;
   }
 
   _voice(group, bus, gain, { rate = 1, rateJitter = 0.04, gainJitter = 0.08 } = {}) {

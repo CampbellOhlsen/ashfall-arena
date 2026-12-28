@@ -28,6 +28,12 @@ browser (src/main.js)                          server (server.js)
   and not yet settled gets local physics bodies at the pose it is showing
   (`PlayerView.takeOverRagdoll()`, no extra push), so it keeps falling and the new
   host relays its poses. Bodies that had already settled keep their last pose.
+  The same code handles a second handover in a row (the client only acts when
+  `hostId` becomes its own id) and a host that drops during a hit: the kill message
+  still names the old host as authority, so the victim starts the body as `remote`,
+  and the next snapshot hands it over. A raw client that becomes host and never
+  relays leaves the body at its last relayed pose until it respawns; the server does
+  not simulate ragdolls by design.
 - **Tick loop**: one 60 Hz `setInterval`. Each tick, playing rooms regenerate stamina,
   advance swings, resolve hits through `sweepAttack` and respawn dead players;
   snapshots go out at `GAME.snapshotRate` (20 Hz).
@@ -40,7 +46,9 @@ browser (src/main.js)                          server (server.js)
   spends stamina; without enough stamina the guard breaks.
 - **Movement**: `updatePlayerState` clamps every position update with
   `stateSpeedCap` and an allowance bucket (`STATE_CAP.bucket`). The server never
-  trusts client flags for speed.
+  trusts client flags for speed. Every accepted position goes through
+  `resolvePlayerCollisions`, which pushes the player out of pillars (even for a
+  position exactly on a pillar centre) and clamps to the arena edge.
 - **Sockets**: `/ws` (game) and `/presence` (menu count). Both are checked for a
   same-site `Origin`, capped per client address, rate limited per socket
   (`withinRateLimit`) and swept by a ping/pong heartbeat (`HEARTBEAT_MS`).
@@ -101,9 +109,12 @@ the collision helpers. Change balance here, never in two places.
   would save almost nothing and add invalidation bugs when a player moves, so the
   lists stay allocation-free of state and are simply rebuilt.
 - `sweepAgainstHitboxes` picks the best hit in scalar code (rank head > torso > limb,
-  then the smaller `t`): no result array, no copies of every hitbox, no sort.
-  `scripts/sweep.test.mjs` checks it against the collect-and-sort version on 24000
-  seeded sweeps across all four weapons.
+  then the smaller `t`, through the shared `hitBeats` rule): no result array, no
+  copies of every hitbox, no sort. `scripts/sweep.test.mjs` checks it against the
+  collect-and-sort version in `scripts/sweep-reference.mjs` on 24000 seeded sweeps
+  across all four weapons. The same comparison also ran in a real browser (Chrome
+  158, the production `config.js` and `sweep-reference.mjs` loaded as modules in a
+  page on the live origin): 24000 segments, 1204 hits, 0 mismatches, 23 ms.
 
 ## Tests
 
@@ -114,9 +125,10 @@ the collision helpers. Change balance here, never in two places.
 | `scripts/classes.test.mjs` | class table, selection rules, balance spread, shared rule math |
 | `scripts/flow.test.mjs` | controls and help text, roll values, knights and credits, pause/quit, room leave, online count, menu wiring |
 | `scripts/server.test.mjs` | real server + real WebSocket clients: hits, kill, respawn, block, parry, guard break, dodge, speed limits, protocol edge cases, room full, rate limit, ragdoll relay, Origin check, per-address cap, heartbeat, presence and room leak cycles |
-| `scripts/hardening.test.mjs` | the movement allowance bucket (teleport, burst, legal run), the server dodge window and cooldown, the `/presence` channel (ignored messages, flood, oversized frame, counting), prototype-key and malformed messages, name cleanup, the ragdoll number bounds, HTTP headers and path traversal, the lobby class change, refused `Origin` values (bad URL, other site) and ignored upgrades on other paths |
-| `scripts/match.test.mjs` | a full round played to the score limit (kills, score, winner, not a draw), `NOT_HOST` for a guest rematch request, the rematch reset, and host handover when the host socket drops (new `hostId`, round continues, guest still cannot relay ragdolls, new host's leave closes the room) |
-| `scripts/sweep.test.mjs` | the scalar weapon sweep equals the old collect-and-sort sweep on seeded random sweeps with the real hitboxes and all four weapons, plus zone priority, ties, start-inside, misses and the real hitbox layout |
+| `scripts/hardening.test.mjs` | the movement allowance bucket (teleport, burst, legal run), the server dodge window and cooldown, the `/presence` channel (ignored messages, flood, oversized frame, counting), prototype-key and malformed messages, name cleanup, the ragdoll number bounds, HTTP headers and path traversal, the lobby class change, refused `Origin` values (bad URL, other site), ignored upgrades on other paths and an unparseable request target |
+| `scripts/match.test.mjs` | a full round played to the score limit (kills, score, winner, not a draw), `NOT_HOST` for a guest rematch request, the rematch reset, host handover when the host socket drops (new `hostId`, round continues, guest still cannot relay ragdolls, new host's leave closes the room), chained handover through three dropped hosts, and a host that drops right after the killing blow |
+| `scripts/sweep.test.mjs` | the scalar weapon sweep equals the old collect-and-sort sweep (`scripts/sweep-reference.mjs`) on seeded random sweeps with the real hitboxes and all four weapons, plus zone priority, ties, start-inside, misses, the real hitbox layout, and shared-rule checks for `hitBeats`, hilt/tip, `zoneLabel`, `smoothstep`, `clamp`, forward/right vectors, pillar collision and `seededRandom` |
+| `scripts/sweep-reference.mjs` | the old collect-and-sort sweep and `compareSweeps(cfg, rounds)`, the pure comparison used by the tests and by the browser run |
 | `scripts/helpers.mjs` | shared test utilities (start the server, connect clients, read `/api/online`) |
 
 `node --test --experimental-test-coverage scripts/*.test.mjs` prints line coverage for

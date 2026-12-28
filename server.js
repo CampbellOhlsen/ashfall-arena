@@ -27,6 +27,7 @@ import {
   makeHitboxes,
   tipAt,
   hiltAt,
+  hitBeats,
   sweepAgainstHitboxes,
   resolvePlayerCollisions,
 } from './src/shared/config.js';
@@ -220,20 +221,25 @@ function makePlayer(room, ws, { name, cls }) {
     deaths: 0,
     respawnAt: 0,
     joinedAt: nowMs(),
-    seq: -1,
   };
 }
 
+/** Distance from spawn point `s` to the nearest player in `players`, or 999 when none. */
+function nearestPlayerDist(players, s) {
+  let minD = 999;
+  for (const o of players) {
+    const d = Math.hypot(o.x - s.x, o.z - s.z);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
 function chooseSpawn(room, me) {
+  const others = [...room.players.values()].filter((o) => o.id !== me.id && o.alive);
   let best = SPAWNS[0];
   let bestScore = -1;
   for (const s of SPAWNS) {
-    let minD = 999;
-    for (const o of room.players.values()) {
-      if (o.id === me.id || !o.alive) continue;
-      const d = Math.hypot(o.x - s.x, o.z - s.z);
-      if (d < minD) minD = d;
-    }
+    const minD = nearestPlayerDist(others, s);
     // Prefer open spawn points and break ties with a little randomness.
     const score = (minD === 999 ? 20 : minD) + Math.random() * 0.8;
     if (score > bestScore) {
@@ -263,9 +269,7 @@ function respawnPlayer(room, p, now, useSpawn = true) {
   p.health = classMaxHealth(p.cls);
   p.stamina = classMaxStamina(p.cls);
   p.alive = true;
-  p.blocking = false;
   p.blockStart = 0;
-  p.dodgeUntil = 0;
   p.dodgeReadyAt = 0;
   p.stunnedUntil = 0;
   p.lastStaminaUse = now;
@@ -337,11 +341,9 @@ function endRound(room, now) {
   for (const p of room.players.values()) {
     if (!top || p.score > top.score) top = p;
     clearActions(p);
-    p.blocking = false;
-    p.dodgeUntil = 0;
     p.stunnedUntil = 0;
   }
-  const tied = top ? [...room.players.values()].filter((p) => p.score === top.score) : [];
+  const tied = [...room.players.values()].filter((p) => p.score === top.score);
   room.winnerId = tied.length === 1 ? top.id : null;
   room.isDraw = tied.length !== 1;
   sendSnapshot(room, now);
@@ -364,17 +366,13 @@ function startRound(room, now) {
   // Spread players over distinct spawn points, farthest from each other when possible.
   const spawnOrder = SPAWNS.map((s) => ({ s, used: false }));
   for (const p of list) {
+    const others = list.filter((o) => o !== p);
     let bestIdx = 0;
     let bestScore = -1;
     for (let i = 0; i < spawnOrder.length; i++) {
       if (spawnOrder[i].used) continue;
       const s = spawnOrder[i].s;
-      let minD = 999;
-      for (const o of list) {
-        if (o === p) continue;
-        const d = Math.hypot(o.x - s.x, o.z - s.z);
-        if (d < minD) minD = d;
-      }
+      const minD = nearestPlayerDist(others, s);
       const score = (minD === 999 ? 20 : minD) + Math.random() * 0.5;
       if (score > bestScore) {
         bestScore = score;
@@ -570,16 +568,6 @@ function broadcastKill(room, attacker, target, atk, hb, now) {
   });
 }
 
-const ZONE_PRIORITY = { head: 3, torso: 2, limb: 1 };
-
-/** True when `hit` wins over `best`: higher zone priority first, then the earlier contact. */
-function hitBeats(hit, best) {
-  if (!hit) return false;
-  if (!best) return true;
-  const dz = (ZONE_PRIORITY[hit.zone] || 0) - (ZONE_PRIORITY[best.zone] || 0);
-  return dz > 0 || (dz === 0 && hit.t < best.t);
-}
-
 function sweepAttack(room, attacker, atk, from, to, fromHilt, toHilt, now) {
   const w = WEAPONS[atk.weapon] || WEAPONS.sword;
   for (const target of room.players.values()) {
@@ -596,13 +584,13 @@ function sweepAttack(room, attacker, atk, from, to, fromHilt, toHilt, now) {
     let segA = from;
     let segB = to;
     const curHit = sweepAgainstHitboxes(toHilt.x, toHilt.y, toHilt.z, to.x, to.y, to.z, boxes, w.tipRadius * 0.9);
-    if (hitBeats(curHit, hit)) {
+    if (curHit && (!hit || hitBeats(curHit.zone, curHit.t, hit.zone, hit.t))) {
       hit = curHit;
       segA = toHilt;
       segB = to;
     }
     const prevHit = sweepAgainstHitboxes(fromHilt.x, fromHilt.y, fromHilt.z, from.x, from.y, from.z, boxes, w.tipRadius * 0.9);
-    if (hitBeats(prevHit, hit)) {
+    if (prevHit && (!hit || hitBeats(prevHit.zone, prevHit.t, hit.zone, hit.t))) {
       hit = prevHit;
       segA = fromHilt;
       segB = from;
@@ -668,7 +656,7 @@ function sweepActiveArc(room, p, atk, t, now) {
   if (p.attack !== atk) return; // interrupted by a parry
   atk.prevTip = cur;
   atk.prevHilt = hiltCur;
-  if (progress >= 1 || t >= activeEnd) atk.done = true;
+  if (t >= activeEnd) atk.done = true;
 }
 
 function tick() {
@@ -884,7 +872,7 @@ function handleHello(ws, msg, now) {
     room = createRoom(code);
   }
   if (room.players.size >= GAME.maxPlayers) {
-    send(ws, { type: 'error', code: 'ROOM_FULL', message: 'This room already has 6 players.' });
+    send(ws, { type: 'error', code: 'ROOM_FULL', message: `This room already has ${GAME.maxPlayers} players.` });
     return;
   }
   const p = makePlayer(room, ws, { name, cls });
@@ -892,15 +880,9 @@ function handleHello(ws, msg, now) {
   room.players.set(p.id, p);
   ws.meta = { room: room.code, playerId: p.id };
 
-  if (room.phase === 'playing') {
-    // Late joiners enter the running round immediately.
-    respawnPlayer(room, p, now, true);
-  } else {
-    const s = SPAWNS[p.slot];
-    p.x = s.x;
-    p.z = s.z;
-    p.rot = s.rot;
-  }
+  // Late joiners enter the running round immediately; lobby players already sit at
+  // their spawn point (makePlayer put them there).
+  if (room.phase === 'playing') respawnPlayer(room, p, now, true);
 
   send(ws, {
     type: 'welcome',
@@ -990,7 +972,7 @@ function stateSpeedCap(room, p, now) {
   const run = classRunSpeed(p.cls);
   let cap = run;
   if (p.attack) cap = run * (p.attack.heavy ? GAME.heavyMoveMult : GAME.attackMoveMult) + STATE_CAP.attackMargin;
-  if (p.blocking) cap = Math.max(cap, run * GAME.blockMoveMult);
+  // Blocking never raises the cap: it only slows the client, which already moves below `run`.
   // Dodge speed comes from the server's own dodge window, never from a client flag.
   if (now < p.dodgeUntil) cap = STATE_CAP.dodge;
   if (now < p.stunnedUntil) cap = STATE_CAP.stunned;
@@ -1000,7 +982,6 @@ function stateSpeedCap(room, p, now) {
 
 function handleAttack(ws, room, p, msg, now) {
   if (room.phase !== 'playing') return;
-  p.seq = Number.isFinite(msg.seq) ? msg.seq : p.seq + 1;
   const reject = (reason) => send(ws, { type: 'attackRejected', seq: msg.seq, reason });
   if (!p.alive) return reject('dead');
   if (now < p.stunnedUntil) return reject('stunned');

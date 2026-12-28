@@ -63,7 +63,9 @@ test('perf: movement helpers and ground height are allocation-light and fast', (
 
 test('perf: pillar occlusion cull per frame for six fighters and 28 props', () => {
   const culler = new OcclusionCuller();
-  const cam = { x: 0, y: 2.2, z: 6 };
+  // The camera sits outside the pillar ring looking in, so some of the sampled fighters
+  // are really behind a pillar; from the middle of the arena none would be.
+  const cam = { x: 0, y: 2.2, z: 16 };
   const budgetMs = 1500;
   let hidden = 0;
   const ms = time(() => {
@@ -75,6 +77,9 @@ test('perf: pillar occlusion cull per frame for six fighters and 28 props', () =
       }
     }
   });
-  assert.ok(hidden >= 0);
+  assert.ok(hidden > 0, 'the samples include points hidden behind pillars');
+  assert.ok(hidden < 34 * 1000, 'and points in plain view');
+  const inside = new OcclusionCuller();
+  assert.equal(inside.isOccluded({ x: 0, y: 2.2, z: 6 }, 7, 0, 7, 0.34, 1.8), false, 'a clear view from the middle of the arena hides nothing');
   assert.ok(ms < budgetMs, `1000 frames of culling took ${ms.toFixed(0)} ms (budget ${budgetMs} ms)`);
 });

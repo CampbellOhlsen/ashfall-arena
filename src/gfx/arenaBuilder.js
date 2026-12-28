@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { CSM } from 'three/addons/csm/CSM.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { PILLARS, ARENA, baseGround, groundHeight, smoothstep } from '../shared/config.js';
+import { PILLARS, ARENA, baseGround, groundHeight, seededRandom, smoothstep } from '../shared/config.js';
 import { createLitMaterial } from './materials.js';
 import { buildRuneMaterial } from './shaderGraph.js';
 
@@ -240,11 +240,7 @@ function buildSkydome(low) {
 function buildDust(count) {
   const positions = new Float32Array(count * 3);
   const seeds = new Float32Array(count);
-  let s = 9871;
-  const rand = () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
+  const rand = seededRandom(9871);
   for (let i = 0; i < count; i++) {
     const a = rand() * Math.PI * 2;
     const r = 2.5 + Math.sqrt(rand()) * 19;
@@ -823,11 +819,7 @@ function buildPillars(ctx) {
 
 /** Instanced grass -------------------------------------------------------- */
 function addInstancedGrass(group, low, lit) {
-  let s = 20261;
-  const rand = () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
+  const rand = seededRandom(20261);
   const COUNT = low ? 420 : 900;
   const geo = buildGrassGeometry();
   const mat = lit({
@@ -883,11 +875,7 @@ function addInstancedGrass(group, low, lit) {
 
 /** Instanced rubble ------------------------------------------------------- */
 function addInstancedRubble(group, low, rubbleMat) {
-  let s = 77123;
-  const rand = () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
+  const rand = seededRandom(77123);
   const COUNT = low ? 110 : 230;
   const geo = new THREE.DodecahedronGeometry(0.24, 0);
   scaleUV(geo, 0.5, 0.5);

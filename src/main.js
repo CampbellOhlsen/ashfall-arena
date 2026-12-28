@@ -14,10 +14,10 @@ import {
   classAttackTiming,
   classMaxHealth,
   classMaxStamina,
+  clamp,
 } from './shared/config.js';
 
 const $ = (id) => document.getElementById(id);
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -243,7 +243,8 @@ async function copyInviteLink() {
 // counts those sockets plus the game sockets of players in rooms (/api/online), so
 // the number is the real number of people who have the game open right now. If the
 // server cannot be reached the badge says so and the rest of the game keeps working.
-const PRESENCE_URL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/presence`;
+const WS_BASE = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`;
+const PRESENCE_URL = `${WS_BASE}/presence`;
 const ONLINE_POLL_MS = 3000;
 let presenceWs = null;
 let presenceRetry = 0;
@@ -339,8 +340,7 @@ function startHello(room) {
     joined = false;
     old.close();
   }
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const client = new NetClient(`${proto}//${location.host}/ws`);
+  const client = new NetClient(`${WS_BASE}/ws`);
   net = client;
   game.setNet(client);
 

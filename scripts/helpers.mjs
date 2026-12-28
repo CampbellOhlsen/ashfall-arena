@@ -61,6 +61,31 @@ export async function startServer(env = {}) {
  * @param {string} [cls] class id
  * @param {{headers?: Record<string,string>}} [opts]
  */
+/** Latest snapshot a client received, or null. */
+export function snap(c) {
+  for (let i = c.inbox.length - 1; i >= 0; i--) if (c.inbox[i].type === 'snapshot') return c.inbox[i].snapshot;
+  return null;
+}
+
+/** Server-side view of one player from the client's latest snapshot. */
+export function playerIn(c, id) {
+  const s = snap(c);
+  return s ? s.players.find((p) => p.id === id) : null;
+}
+
+/** Start a two-player room and begin the round. Guest class is configurable. */
+export async function duel(port, hostCls = 'duelist', guestCls = 'raider') {
+  const host = await connect(port, 'Alpha', '', hostCls);
+  const hw = await host.next('welcome');
+  const guest = await connect(port, 'Bravo', hw.room, guestCls);
+  const gw = await guest.next('welcome');
+  host.send({ type: 'start' });
+  await host.next('roundStart');
+  await guest.next('roundStart');
+  await sleep(120); // one snapshot after the round start
+  return { host, guest, hostId: hw.you.id, guestId: gw.you.id, room: hw.room, code: hw.room };
+}
+
 export function connect(port, name, room, cls = 'duelist', opts = {}) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, opts.headers ? { headers: opts.headers } : undefined);

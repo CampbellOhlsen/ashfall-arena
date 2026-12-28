@@ -374,11 +374,6 @@ export class CharacterAnimator {
     this._posed.length = 0;
   }
 
-  /** True while a code pose is driving the limbs this frame. */
-  get posing() {
-    return this._posed.length > 0;
-  }
-
   /**
    * Orient one bone so its model-space orientation is qModel. The parents' current
    * (already posed) orientation is read from the scene graph, so limb chains compose

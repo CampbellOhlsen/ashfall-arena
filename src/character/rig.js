@@ -11,8 +11,8 @@ export function createCharacterFactory({ csm = null, weaponMats = null, lite = f
       return preloadCharacterModels();
     },
     /** Build one fighter rig: { group, weaponGroup, mats, bones, clips, mixer, ... } */
-    build({ cls = 'duelist', weapon = null, color = 0, fallbackOnly = false } = {}) {
-      return buildFighter({ cls, weapon, color, csm, weaponMats, lite, fallbackOnly });
+    build({ cls = 'duelist', weapon = null, color = 0 } = {}) {
+      return buildFighter({ cls, weapon, color, csm, weaponMats, lite });
     },
   };
 }

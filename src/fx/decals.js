@@ -19,45 +19,33 @@ const _scale = new THREE.Vector3(1, 1, 1);
 const _mat = new THREE.Matrix4();
 const _hidden = new THREE.Matrix4().makeScale(0, 0, 0);
 
+/** Shared decal material settings; only the texture differs per decal type. */
+function makeDecalMaterial(map) {
+  return new THREE.MeshBasicMaterial({
+    map,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+    toneMapped: true,
+  });
+}
+
 export class DecalSystem {
   constructor(scene, textures) {
     this.scene = scene;
     this.max = 96;
     this.cursor = 0;
-    this.count = 0;
     const geo = new THREE.PlaneGeometry(1, 1);
     this.geo = geo;
     // -1 = unused slot, otherwise index into TYPES.
     this.slotType = new Int8Array(this.max).fill(-1);
     this.live = { blood: 0, scratch: 0, impact: 0 };
     this.materials = {
-      blood: new THREE.MeshBasicMaterial({
-        map: textures.blood,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
-        toneMapped: true,
-      }),
-      scratch: new THREE.MeshBasicMaterial({
-        map: textures.scratch,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
-        toneMapped: true,
-      }),
-      impact: new THREE.MeshBasicMaterial({
-        map: textures.impact,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
-        toneMapped: true,
-      }),
+      blood: makeDecalMaterial(textures.blood),
+      scratch: makeDecalMaterial(textures.scratch),
+      impact: makeDecalMaterial(textures.impact),
     };
     this.instances = {};
     for (const type of TYPES) {
@@ -78,7 +66,6 @@ export class DecalSystem {
   _next(type) {
     const slot = this.cursor;
     this.cursor = (this.cursor + 1) % this.max;
-    this.count = Math.min(this.max, this.count + 1);
     const prev = this.slotType[slot];
     const next = TYPE_INDEX[type];
     if (prev !== -1 && prev !== next) {
@@ -175,6 +162,5 @@ export class DecalSystem {
     }
     this.slotType.fill(-1);
     this.cursor = 0;
-    this.count = 0;
   }
 }

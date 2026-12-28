@@ -4,37 +4,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
-import { startServer, connect, openPresence, online, health, sleep } from './helpers.mjs';
+import { startServer, connect, openPresence, online, health, sleep, snap, playerIn, duel } from './helpers.mjs';
 import { GAME } from '../src/shared/config.js';
 
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
-
-/** Latest snapshot a client received, or null. */
-function snap(c) {
-  for (let i = c.inbox.length - 1; i >= 0; i--) if (c.inbox[i].type === 'snapshot') return c.inbox[i].snapshot;
-  return null;
-}
-
-/** Server-side view of one player from the client's latest snapshot. */
-function playerIn(c, id) {
-  const s = snap(c);
-  return s ? s.players.find((p) => p.id === id) : null;
-}
-
-/** Start a two-player room and begin the round. Guest class is configurable. */
-async function duel(port, hostCls = 'duelist', guestCls = 'raider') {
-  const host = await connect(port, 'Alpha', '', hostCls);
-  const hw = await host.next('welcome');
-  const guest = await connect(port, 'Bravo', hw.room, guestCls);
-  const gw = await guest.next('welcome');
-  host.send({ type: 'start' });
-  await host.next('roundStart');
-  await guest.next('roundStart');
-  await sleep(120); // one snapshot after the round start
-  return { host, guest, hostId: hw.you.id, guestId: gw.you.id, code: hw.room };
-}
 
 /** Walk a client to (tx, tz) with state messages at a legal running pace (about 4.4 m/s). */
 async function walk(c, id, tx, tz, rot = 0) {

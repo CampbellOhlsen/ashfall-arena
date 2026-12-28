@@ -32,7 +32,6 @@ function mergeAll(list) {
 export class PhysicsWorld {
   constructor({ scene, arena, lib, csm, weaponMats }) {
     this.scene = scene;
-    this.arena = arena;
     this.lib = lib;
     this.csm = csm;
     this.weaponMats = weaponMats;
@@ -475,7 +474,6 @@ export class PhysicsWorld {
     const rec = {
       id,
       bodies,
-      byKey,
       constraints,
       born: performance.now(),
       settleTimer: 0,
@@ -491,21 +489,6 @@ export class PhysicsWorld {
     for (const c of rec.constraints) this.world.removeConstraint(c);
     for (const { body } of rec.bodies) this.world.removeBody(body);
     this.ragdolls.delete(id);
-  }
-
-  /** Current ragdoll pose as [x, y, z, qx, qy, qz, qw] per part, in part order. */
-  ragdollPose(id) {
-    const rec = this.ragdolls.get(id);
-    if (!rec) return null;
-    return rec.bodies.map(({ body }) => [
-      body.position.x,
-      body.position.y,
-      body.position.z,
-      body.quaternion.x,
-      body.quaternion.y,
-      body.quaternion.z,
-      body.quaternion.w,
-    ]);
   }
 
   // ---- Dropped weapons --------------------------------------------------
@@ -611,5 +594,4 @@ export class PhysicsWorld {
       }
     }
   }
-
 }

@@ -27,14 +27,14 @@ const RAGDOLL_LAYOUT = [
   { key: 'pelvis', bone: 'pelvis', mass: 5.0, shapes: [{ type: 'box', half: [0.16, 0.12, 0.13] }] },
   { key: 'chest', bone: 'chest', mass: 7.0, shapes: [{ type: 'box', half: [0.18, 0.21, 0.13] }] },
   { key: 'head', bone: 'head', mass: 2.2, shapes: [{ type: 'sphere', radius: 0.155 }] },
-  { key: 'upperArmL', bone: 'upperArmL', parent: 'chest', mass: 1.6, shapes: [{ type: 'sphere', radius: 0.078 }] },
-  { key: 'lowerArmL', bone: 'lowerArmL', parent: 'upperArmL', mass: 1.2, end: 'handL', shapes: [{ type: 'sphere', radius: 0.066 }, { type: 'sphere', radius: 0.058, atEnd: true }] },
-  { key: 'upperArmR', bone: 'upperArmR', parent: 'chest', mass: 1.6, shapes: [{ type: 'sphere', radius: 0.078 }] },
-  { key: 'lowerArmR', bone: 'lowerArmR', parent: 'upperArmR', mass: 1.2, end: 'handR', shapes: [{ type: 'sphere', radius: 0.066 }, { type: 'sphere', radius: 0.058, atEnd: true }] },
-  { key: 'upperLegL', bone: 'upperLegL', parent: 'pelvis', mass: 2.6, shapes: [{ type: 'sphere', radius: 0.098 }] },
-  { key: 'lowerLegL', bone: 'lowerLegL', parent: 'upperLegL', mass: 2.0, end: 'footL', shapes: [{ type: 'sphere', radius: 0.08 }, { type: 'sphere', radius: 0.068, atEnd: true }] },
-  { key: 'upperLegR', bone: 'upperLegR', parent: 'pelvis', mass: 2.6, shapes: [{ type: 'sphere', radius: 0.098 }] },
-  { key: 'lowerLegR', bone: 'lowerLegR', parent: 'upperLegR', mass: 2.0, end: 'footR', shapes: [{ type: 'sphere', radius: 0.08 }, { type: 'sphere', radius: 0.068, atEnd: true }] },
+  { key: 'upperArmL', bone: 'upperArmL', mass: 1.6, shapes: [{ type: 'sphere', radius: 0.078 }] },
+  { key: 'lowerArmL', bone: 'lowerArmL', mass: 1.2, end: 'handL', shapes: [{ type: 'sphere', radius: 0.066 }, { type: 'sphere', radius: 0.058, atEnd: true }] },
+  { key: 'upperArmR', bone: 'upperArmR', mass: 1.6, shapes: [{ type: 'sphere', radius: 0.078 }] },
+  { key: 'lowerArmR', bone: 'lowerArmR', mass: 1.2, end: 'handR', shapes: [{ type: 'sphere', radius: 0.066 }, { type: 'sphere', radius: 0.058, atEnd: true }] },
+  { key: 'upperLegL', bone: 'upperLegL', mass: 2.6, shapes: [{ type: 'sphere', radius: 0.098 }] },
+  { key: 'lowerLegL', bone: 'lowerLegL', mass: 2.0, end: 'footL', shapes: [{ type: 'sphere', radius: 0.08 }, { type: 'sphere', radius: 0.068, atEnd: true }] },
+  { key: 'upperLegR', bone: 'upperLegR', mass: 2.6, shapes: [{ type: 'sphere', radius: 0.098 }] },
+  { key: 'lowerLegR', bone: 'lowerLegR', mass: 2.0, end: 'footR', shapes: [{ type: 'sphere', radius: 0.08 }, { type: 'sphere', radius: 0.068, atEnd: true }] },
 ];
 const RAGDOLL_JOINTS = [
   ['pelvis', 'chest'], ['chest', 'head'],
@@ -120,7 +120,7 @@ export class PlayerView {
     if (p.cls) this.cls = p.cls;
     this.aim = p.aim || 0;
     this.dodging = !!p.dodge;
-    if (p.id != null) this.slot = p.slot ?? this.slot;
+    if (p.slot != null) this.slot = p.slot;
   }
 
   /** Local movement is predicted, so only remote players interpolate to snapshot positions. */
@@ -633,16 +633,6 @@ export class PlayerView {
     if (rg.physics) rg.physics.removeRagdoll(this.id);
     if (rg.cullMeshes) for (const [mesh, culled] of rg.cullMeshes) mesh.frustumCulled = culled;
     this.ragdoll = null;
-  }
-
-  /** Display pose for debugging and tests: [x, y, z, qx, qy, qz, qw] per part. */
-  ragdollPose() {
-    const rg = this.ragdoll;
-    if (!rg) return null;
-    return rg.defs.map((def) => {
-      const d = rg.display.get(def.key);
-      return d ? [d.pos.x, d.pos.y, d.pos.z, d.quat.x, d.quat.y, d.quat.z, d.quat.w] : null;
-    });
   }
 
   dispose() {
